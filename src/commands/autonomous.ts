@@ -238,17 +238,22 @@ function getRunningAgents(): {
  */
 function killAgent(pid: number, pidFile: string, signal: NodeJS.Signals = "SIGTERM"): boolean {
   try {
-    process.kill(pid, signal);
-    // Give it a moment, then check if it's dead
-    if (signal === "SIGTERM") {
-      setTimeout(() => {
-        try {
-          process.kill(pid, 0); // Still alive?
-          process.kill(pid, "SIGKILL"); // Force kill
-        } catch {
-          /* already dead */
-        }
-      }, 5000);
+    // On Windows, process.kill() only supports signal 0 and SIGTERM (which does a hard kill)
+    // SIGKILL is not available. Use signal 0 to check, plain kill to terminate.
+    if (process.platform === 'win32') {
+      process.kill(pid);
+    } else {
+      process.kill(pid, signal);
+      if (signal === "SIGTERM") {
+        setTimeout(() => {
+          try {
+            process.kill(pid, 0); // Still alive?
+            process.kill(pid, "SIGKILL"); // Force kill
+          } catch {
+            /* already dead */
+          }
+        }, 5000);
+      }
     }
     try {
       unlinkSync(pidFile);
@@ -497,8 +502,10 @@ async function daemonLoop(): Promise<void> {
     process.exit(0);
   };
 
-  process.on("SIGTERM", () => cleanup("SIGTERM"));
   process.on("SIGINT", () => cleanup("SIGINT"));
+  if (process.platform !== 'win32') {
+    process.on("SIGTERM", () => cleanup("SIGTERM"));
+  }
 }
 
 // =============================================================================

@@ -62,7 +62,7 @@ export const PROVIDERS: Record<string, ProviderInfo> = {
     id: 'ollama',
     name: 'Ollama (Local)',
     cliCheck: 'ollama',
-    installCmd: 'brew install ollama',
+    installCmd: process.platform === 'darwin' ? 'brew install ollama' : 'https://ollama.com/download',
     requiresSubscription: false,
     requiresApiKey: false,
   },
@@ -89,11 +89,11 @@ export const PROVIDERS: Record<string, ProviderInfo> = {
 };
 
 /**
- * Check if a command exists in PATH
+ * Check if a command exists in PATH (cross-platform)
  */
 export function commandExists(cmd: string): boolean {
   try {
-    execSync(`which ${cmd}`, { stdio: 'ignore' });
+    execSync(`${cmd} --version`, { stdio: 'ignore', timeout: 5000 });
     return true;
   } catch {
     return false;
@@ -116,11 +116,27 @@ export function isDockerRunning(): boolean {
  * Check if Colima is running (alternative to Docker Desktop on macOS)
  */
 export function isColimaRunning(): boolean {
+  if (process.platform === 'win32') return false;
   try {
-    const result = execSync('colima status', { encoding: 'utf-8', stdio: ['pipe', 'pipe', 'ignore'] });
+    const result = execSync('colima status', { encoding: 'utf-8', stdio: ['pipe', 'pipe', 'ignore'], timeout: 5000 });
     return result.includes('Running');
   } catch {
     return false;
+  }
+}
+
+/**
+ * Get platform-aware Docker install hint
+ */
+function getDockerInstallHint(): string {
+  const base = 'Core commands (init, run, status, eval) work without Docker.';
+  switch (process.platform) {
+    case 'darwin':
+      return `${base} Install for scheduling: brew install --cask docker`;
+    case 'win32':
+      return `${base} Install for scheduling: https://docs.docker.com/desktop/install/windows/`;
+    default:
+      return `${base} Install for scheduling: https://docs.docker.com/engine/install/`;
   }
 }
 
@@ -135,8 +151,8 @@ export function checkDockerPrereqs(): CheckResult {
 
   // Docker not running - check if it's installed
   if (commandExists('docker')) {
-    // Check if Colima is available as an alternative
-    if (commandExists('colima')) {
+    // Check if Colima is available as an alternative (macOS/Linux only)
+    if (process.platform !== 'win32' && commandExists('colima')) {
       if (isColimaRunning()) {
         return { name: 'Docker (Colima)', status: 'ok' };
       }
@@ -162,7 +178,7 @@ export function checkDockerPrereqs(): CheckResult {
     name: 'Docker',
     status: 'warning',
     message: 'Optional: enables scheduling, telemetry, and persistent storage',
-    hint: 'Core commands (init, run, status, eval) work without Docker. Install for scheduling: brew install --cask docker',
+    hint: getDockerInstallHint(),
   };
 }
 
@@ -171,12 +187,16 @@ export function checkDockerPrereqs(): CheckResult {
  */
 export function checkGhCli(): CheckResult {
   if (!commandExists('gh')) {
+    const hint = process.platform === 'darwin'
+      ? 'Install: brew install gh'
+      : process.platform === 'win32'
+        ? 'Install: winget install GitHub.cli'
+        : 'Install: https://cli.github.com/';
     return {
       name: 'GitHub CLI',
       status: 'missing',
       message: 'Required for GitHub integration',
-      hint: 'Install: brew install gh',
-      fixCommand: 'brew install gh',
+      hint,
     };
   }
 
@@ -241,27 +261,16 @@ export function checkGhPermissions(): CheckResult {
  * Check Claude CLI
  */
 export function checkClaudeCli(): CheckResult {
-  if (!commandExists('claude')) {
+  try {
+    execSync('claude --version', { stdio: 'ignore', timeout: 5000 });
+    return { name: 'Claude CLI', status: 'ok' };
+  } catch {
     return {
       name: 'Claude CLI',
       status: 'missing',
       message: 'Required to run agents',
       hint: 'Install: npm install -g @anthropic-ai/claude-code',
       fixCommand: 'npm install -g @anthropic-ai/claude-code',
-    };
-  }
-
-  // Check if logged in by running claude --version
-  try {
-    execSync('claude --version', { stdio: 'ignore' });
-    return { name: 'Claude CLI', status: 'ok' };
-  } catch {
-    return {
-      name: 'Claude CLI',
-      status: 'warning',
-      message: 'Installed but may need login',
-      hint: 'Run: claude login',
-      fixCommand: 'claude login',
     };
   }
 }

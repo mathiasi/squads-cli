@@ -10,6 +10,7 @@
 
 import { existsSync, mkdirSync, writeFileSync, readFileSync } from 'fs';
 import { join, dirname } from 'path';
+import { homedir } from 'os';
 
 /**
  * MCP server definition structure (matches Claude's .mcp.json format)
@@ -42,24 +43,17 @@ export interface McpConfig {
 const SERVER_REGISTRY: Record<string, McpServerDef> = {};
 
 /**
- * Get the home directory path.
- */
-function getHome(): string {
-  return process.env.HOME || process.env.USERPROFILE || '';
-}
-
-/**
  * Get the path to generated contexts directory.
  */
 export function getContextsDir(): string {
-  return join(getHome(), '.claude', 'contexts');
+  return join(homedir(), '.claude', 'contexts');
 }
 
 /**
  * Get the path to user MCP configs directory.
  */
 export function getMcpConfigsDir(): string {
-  return join(getHome(), '.claude', 'mcp-configs');
+  return join(homedir(), '.claude', 'mcp-configs');
 }
 
 /**
@@ -164,7 +158,7 @@ export function resolveMcpConfig(
   mcpServers?: string[],
   forceRegenerate = false
 ): McpResolution {
-  const home = getHome();
+  const home = homedir();
 
   // Tier 1: User override
   const userOverride = join(getMcpConfigsDir(), `${squadName}.json`);

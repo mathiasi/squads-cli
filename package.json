@@ -19,7 +19,7 @@
     "templates"
   ],
   "scripts": {
-    "build": "tsup && cp -r templates dist/",
+    "build": "tsup && node -e \"require('fs').cpSync('templates','dist/templates',{recursive:true})\"",
     "dev": "tsup --watch",
     "start": "node dist/cli.js",
     "lint": "eslint src",
@@ -74,11 +74,13 @@
     "chrono-node": "^2.9.0",
     "commander": "^12.1.0",
     "dotenv": "^17.2.3",
+    "execa": "^9.6.1",
     "gray-matter": "^4.0.3",
     "inquirer": "^9.2.12",
     "minimatch": "^10.2.1",
     "open": "^11.0.0",
-    "ora": "^8.0.1"
+    "ora": "^8.0.1",
+    "simple-git": "^3.33.0"
   },
   "devDependencies": {
     "@changesets/changelog-github": "^0.6.0",

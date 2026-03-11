@@ -1,9 +1,7 @@
-import { execSync, exec } from 'child_process';
+import { execa } from 'execa';
 import { existsSync } from 'fs';
 import { join, basename } from 'path';
-import { promisify } from 'util';
-
-const execAsync = promisify(exec);
+import simpleGit, { type SimpleGit } from 'simple-git';
 
 export interface GitStatus {
   isGitRepo: boolean;
@@ -15,72 +13,15 @@ export interface GitStatus {
   uncommittedCount: number;
 }
 
-/**
- * Check git status - synchronous version for backwards compatibility
- */
-export function checkGitStatus(cwd: string = process.cwd()): GitStatus {
-  const status: GitStatus = {
-    isGitRepo: false,
-    hasRemote: false,
-    isDirty: false,
-    uncommittedCount: 0,
-  };
-
-  // Check if .git directory exists
-  if (!existsSync(join(cwd, '.git'))) {
-    return status;
-  }
-
-  status.isGitRepo = true;
-
-  try {
-    // Run all git commands in parallel using a single combined command
-    // This reduces 3 sequential execSync calls to 1
-    const combined = execSync(
-      'echo "BRANCH:" && git rev-parse --abbrev-ref HEAD && echo "REMOTES:" && git remote -v && echo "STATUS:" && git status --porcelain',
-      { cwd, encoding: 'utf-8', stdio: ['pipe', 'pipe', 'pipe'], timeout: 5000 }
-    );
-
-    // Parse combined output
-    const branchMatch = combined.match(/BRANCH:\n(.+)\n/);
-    if (branchMatch) {
-      status.branch = branchMatch[1].trim();
-    }
-
-    const remotesMatch = combined.match(/REMOTES:\n([\s\S]*?)STATUS:/);
-    if (remotesMatch) {
-      const remotes = remotesMatch[1].trim();
-      if (remotes) {
-        status.hasRemote = true;
-        const lines = remotes.split('\n');
-        if (lines.length > 0) {
-          const parts = lines[0].split(/\s+/);
-          status.remoteName = parts[0];
-          status.remoteUrl = parts[1];
-        }
-      }
-    }
-
-    const statusMatch = combined.match(/STATUS:\n([\s\S]*?)$/);
-    if (statusMatch) {
-      const statusOutput = statusMatch[1].trim();
-      if (statusOutput) {
-        status.isDirty = true;
-        status.uncommittedCount = statusOutput.split('\n').filter(l => l.trim()).length;
-      }
-    }
-
-  } catch {
-    // Git commands failed, but we know it's a git repo
-  }
-
-  return status;
+function createGit(cwd: string): SimpleGit {
+  return simpleGit({ baseDir: cwd, maxConcurrentProcesses: 6 });
 }
 
 /**
- * Check git status - async version with parallel git commands
+ * Check git status — cross-platform using simple-git.
+ * This replaces both the old sync and async versions.
  */
-export async function checkGitStatusAsync(cwd: string = process.cwd()): Promise<GitStatus> {
+export async function checkGitStatus(cwd: string = process.cwd()): Promise<GitStatus> {
   const status: GitStatus = {
     isGitRepo: false,
     hasRemote: false,
@@ -88,7 +29,6 @@ export async function checkGitStatusAsync(cwd: string = process.cwd()): Promise<
     uncommittedCount: 0,
   };
 
-  // Check if .git directory exists
   if (!existsSync(join(cwd, '.git'))) {
     return status;
   }
@@ -96,32 +36,29 @@ export async function checkGitStatusAsync(cwd: string = process.cwd()): Promise<
   status.isGitRepo = true;
 
   try {
-    // Run all git commands in parallel
-    const [branchResult, remotesResult, statusResult] = await Promise.all([
-      execAsync('git rev-parse --abbrev-ref HEAD', { cwd, timeout: 5000 }).catch(() => ({ stdout: '' })),
-      execAsync('git remote -v', { cwd, timeout: 5000 }).catch(() => ({ stdout: '' })),
-      execAsync('git status --porcelain', { cwd, timeout: 5000 }).catch(() => ({ stdout: '' })),
+    const git = createGit(cwd);
+
+    const [branch, remotes, gitStatus] = await Promise.all([
+      git.revparse(['--abbrev-ref', 'HEAD']).catch(() => ''),
+      git.getRemotes(true).catch(() => []),
+      git.status().catch(() => null),
     ]);
 
-    status.branch = branchResult.stdout.trim();
+    status.branch = branch.trim() || undefined;
 
-    const remotes = remotesResult.stdout.trim();
-    if (remotes) {
+    if (remotes.length > 0) {
       status.hasRemote = true;
-      const lines = remotes.split('\n');
-      if (lines.length > 0) {
-        const parts = lines[0].split(/\s+/);
-        status.remoteName = parts[0];
-        status.remoteUrl = parts[1];
+      status.remoteName = remotes[0].name;
+      status.remoteUrl = remotes[0].refs.fetch || remotes[0].refs.push;
+    }
+
+    if (gitStatus) {
+      const changedCount = gitStatus.files.length;
+      if (changedCount > 0) {
+        status.isDirty = true;
+        status.uncommittedCount = changedCount;
       }
     }
-
-    const statusOutput = statusResult.stdout.trim();
-    if (statusOutput) {
-      status.isDirty = true;
-      status.uncommittedCount = statusOutput.split('\n').filter(l => l.trim()).length;
-    }
-
   } catch {
     // Git commands failed, but we know it's a git repo
   }
@@ -129,9 +66,16 @@ export async function checkGitStatusAsync(cwd: string = process.cwd()): Promise<
   return status;
 }
 
-export function initGitRepo(cwd: string = process.cwd()): boolean {
+/**
+ * @deprecated Use checkGitStatus instead (now async).
+ * Kept as an alias for backwards compatibility.
+ */
+export const checkGitStatusAsync = checkGitStatus;
+
+export async function initGitRepo(cwd: string = process.cwd()): Promise<boolean> {
   try {
-    execSync('git init', { cwd, stdio: 'pipe' });
+    const git = createGit(cwd);
+    await git.init();
     return true;
   } catch {
     return false;
@@ -223,199 +167,72 @@ export interface SquadGitHubStats {
   recentPRs: { title: string; number: number; merged: boolean }[];
 }
 
+function initSquadStats(): Map<string, SquadGitHubStats> {
+  const bySquad = new Map<string, SquadGitHubStats>();
+  for (const squad of Object.keys(SQUAD_REPO_MAP)) {
+    bySquad.set(squad, {
+      prsOpened: 0,
+      prsMerged: 0,
+      issuesClosed: 0,
+      issuesOpen: 0,
+      commits: 0,
+      recentIssues: [],
+      recentPRs: [],
+    });
+  }
+  return bySquad;
+}
+
+async function ghJson<T>(args: string[], cwd?: string): Promise<T> {
+  const { stdout } = await execa('gh', args, {
+    cwd,
+    timeout: 8000,
+    reject: false,
+    stdio: ['pipe', 'pipe', 'pipe'],
+  });
+  return JSON.parse(stdout || '[]');
+}
+
 export async function getGitHubStats(basePath: string, days: number = 30): Promise<GitHubStats> {
   const stats: GitHubStats = {
     prsOpened: 0,
     prsMerged: 0,
     issuesClosed: 0,
     issuesOpen: 0,
-    bySquad: new Map(),
+    bySquad: initSquadStats(),
   };
-
-  // Initialize squad stats
-  for (const squad of Object.keys(SQUAD_REPO_MAP)) {
-    stats.bySquad.set(squad, {
-      prsOpened: 0,
-      prsMerged: 0,
-      issuesClosed: 0,
-      issuesOpen: 0,
-      commits: 0,
-      recentIssues: [],
-      recentPRs: [],
-    });
-  }
 
   const repos = ['hq', 'agents-squads-web'];
   const since = new Date(Date.now() - days * 24 * 60 * 60 * 1000).toISOString();
 
-  for (const repo of repos) {
-    const repoPath = join(basePath, repo);
-    if (!existsSync(repoPath)) continue;
+  const repoResults = await Promise.all(
+    repos.map(async (repo) => {
+      const repoPath = join(basePath, repo);
+      if (!existsSync(repoPath)) return null;
 
-    try {
-      // Get PRs
-      const prsOutput = execSync(
-        `gh pr list --state all --json number,title,createdAt,mergedAt,labels --limit 100 2>/dev/null`,
-        { cwd: repoPath, encoding: 'utf-8', stdio: ['pipe', 'pipe', 'pipe'] }
-      );
-      const prs = JSON.parse(prsOutput || '[]');
-
-      for (const pr of prs) {
-        const created = new Date(pr.createdAt);
-        if (created < new Date(since)) continue;
-
-        stats.prsOpened++;
-        if (pr.mergedAt) stats.prsMerged++;
-
-        // Detect squad from labels or title
-        const squad = detectSquadFromPR(pr, repo);
-        const squadStats = stats.bySquad.get(squad);
-        if (squadStats) {
-          squadStats.prsOpened++;
-          if (pr.mergedAt) squadStats.prsMerged++;
-          if (squadStats.recentPRs.length < 3) {
-            squadStats.recentPRs.push({
-              title: pr.title,
-              number: pr.number,
-              merged: !!pr.mergedAt,
-            });
-          }
-        }
-      }
-
-      // Get Issues
-      const issuesOutput = execSync(
-        `gh issue list --state all --json number,title,state,closedAt,labels --limit 100 2>/dev/null`,
-        { cwd: repoPath, encoding: 'utf-8', stdio: ['pipe', 'pipe', 'pipe'] }
-      );
-      const issues = JSON.parse(issuesOutput || '[]');
-
-      for (const issue of issues) {
-        const squad = detectSquadFromIssue(issue, repo);
-        const squadStats = stats.bySquad.get(squad);
-
-        if (issue.state === 'CLOSED') {
-          const closed = new Date(issue.closedAt);
-          if (closed >= new Date(since)) {
-            stats.issuesClosed++;
-            if (squadStats) {
-              squadStats.issuesClosed++;
-            }
-          }
-        } else {
-          stats.issuesOpen++;
-          if (squadStats) {
-            squadStats.issuesOpen++;
-            if (squadStats.recentIssues.length < 3) {
-              squadStats.recentIssues.push({
-                title: issue.title,
-                number: issue.number,
-                state: issue.state,
-              });
-            }
-          }
-        }
-      }
-    } catch {
-      // gh not available or not in repo
-    }
-  }
-
-  // Add commit counts per squad
-  const gitStats = await getMultiRepoGitStats(basePath, days);
-  for (const [repo, commits] of gitStats.commitsByRepo) {
-    // Map repo to squad
-    for (const [squad, repos] of Object.entries(SQUAD_REPO_MAP)) {
-      if (repos.includes(repo)) {
-        const squadStats = stats.bySquad.get(squad);
-        if (squadStats) {
-          squadStats.commits += commits;
-        }
-      }
-    }
-  }
-
-  return stats;
-}
-
-/**
- * Optimized GitHub stats - fetches PRs and issues in parallel across repos
- * Uses a single combined gh api call per repo for better performance
- */
-export function getGitHubStatsOptimized(basePath: string, days: number = 30): GitHubStats {
-  const stats: GitHubStats = {
-    prsOpened: 0,
-    prsMerged: 0,
-    issuesClosed: 0,
-    issuesOpen: 0,
-    bySquad: new Map(),
-  };
-
-  // Initialize squad stats
-  for (const squad of Object.keys(SQUAD_REPO_MAP)) {
-    stats.bySquad.set(squad, {
-      prsOpened: 0,
-      prsMerged: 0,
-      issuesClosed: 0,
-      issuesOpen: 0,
-      commits: 0,
-      recentIssues: [],
-      recentPRs: [],
-    });
-  }
-
-  const repos = ['hq', 'agents-squads-web'];
-  const since = new Date(Date.now() - days * 24 * 60 * 60 * 1000).toISOString();
-
-  // Fetch all data in parallel using a single combined command
-  const results: { repo: string; prs: unknown[]; issues: unknown[] }[] = [];
-
-  for (const repo of repos) {
-    const repoPath = join(basePath, repo);
-    if (!existsSync(repoPath)) continue;
-
-    try {
-      // Use a single shell command to get both PRs and issues
-      // This reduces the number of gh CLI invocations from 4 to 2
-      const output = execSync(
-        `echo '{"prs":' && gh pr list --state all --json number,title,createdAt,mergedAt,labels --limit 50 2>/dev/null && echo ',"issues":' && gh issue list --state all --json number,title,state,closedAt,labels --limit 50 2>/dev/null && echo '}'`,
-        { cwd: repoPath, encoding: 'utf-8', stdio: ['pipe', 'pipe', 'pipe'], timeout: 10000 }
-      );
-
-      // Parse the combined output (handle edge cases)
-      const prsMatch = output.match(/"prs":(\[.*?\]),"issues":/s);
-      const issuesMatch = output.match(/"issues":(\[.*?\])\s*\}/s);
-
-      const prs = prsMatch ? JSON.parse(prsMatch[1]) : [];
-      const issues = issuesMatch ? JSON.parse(issuesMatch[1]) : [];
-
-      results.push({ repo, prs, issues });
-    } catch {
-      // Fallback: try individual calls with short timeout
       try {
-        const prsOutput = execSync(
-          `gh pr list --state all --json number,title,createdAt,mergedAt,labels --limit 50 2>/dev/null`,
-          { cwd: repoPath, encoding: 'utf-8', stdio: ['pipe', 'pipe', 'pipe'], timeout: 5000 }
-        );
-        const issuesOutput = execSync(
-          `gh issue list --state all --json number,title,state,closedAt,labels --limit 50 2>/dev/null`,
-          { cwd: repoPath, encoding: 'utf-8', stdio: ['pipe', 'pipe', 'pipe'], timeout: 5000 }
-        );
-        results.push({
-          repo,
-          prs: JSON.parse(prsOutput || '[]'),
-          issues: JSON.parse(issuesOutput || '[]'),
-        });
+        const [prs, issues] = await Promise.all([
+          ghJson<{ createdAt: string; mergedAt?: string; title: string; number: number; labels: { name: string }[] }[]>(
+            ['pr', 'list', '--state', 'all', '--json', 'number,title,createdAt,mergedAt,labels', '--limit', '100'],
+            repoPath,
+          ),
+          ghJson<{ state: string; closedAt?: string; title: string; number: number; labels: { name: string }[] }[]>(
+            ['issue', 'list', '--state', 'all', '--json', 'number,title,state,closedAt,labels', '--limit', '100'],
+            repoPath,
+          ),
+        ]);
+        return { repo, prs, issues };
       } catch {
-        // Skip this repo
+        return null;
       }
-    }
-  }
+    })
+  );
 
-  // Process results
-  for (const { repo, prs, issues } of results) {
-    // Process PRs
-    for (const pr of prs as { createdAt: string; mergedAt?: string; title: string; number: number; labels: { name: string }[] }[]) {
+  for (const result of repoResults) {
+    if (!result) continue;
+    const { repo, prs, issues } = result;
+
+    for (const pr of prs) {
       const created = new Date(pr.createdAt);
       if (created < new Date(since)) continue;
 
@@ -437,8 +254,7 @@ export function getGitHubStatsOptimized(basePath: string, days: number = 30): Gi
       }
     }
 
-    // Process Issues
-    for (const issue of issues as { state: string; closedAt?: string; title: string; number: number; labels: { name: string }[] }[]) {
+    for (const issue of issues) {
       const squad = detectSquadFromIssue(issue, repo);
       const squadStats = stats.bySquad.get(squad);
 
@@ -466,7 +282,114 @@ export function getGitHubStatsOptimized(basePath: string, days: number = 30): Gi
     }
   }
 
-  // Note: commit counts are added separately by the caller using cached git stats
+  // Add commit counts per squad
+  const gitStats = await getMultiRepoGitStats(basePath, days);
+  for (const [repo, commits] of gitStats.commitsByRepo) {
+    for (const [squad, squadRepos] of Object.entries(SQUAD_REPO_MAP)) {
+      if (squadRepos.includes(repo)) {
+        const squadStats = stats.bySquad.get(squad);
+        if (squadStats) {
+          squadStats.commits += commits;
+        }
+      }
+    }
+  }
+
+  return stats;
+}
+
+/**
+ * Optimized GitHub stats — fetches PRs and issues in parallel across repos.
+ */
+export async function getGitHubStatsOptimized(basePath: string, days: number = 30): Promise<GitHubStats> {
+  const stats: GitHubStats = {
+    prsOpened: 0,
+    prsMerged: 0,
+    issuesClosed: 0,
+    issuesOpen: 0,
+    bySquad: initSquadStats(),
+  };
+
+  const repos = ['hq', 'agents-squads-web'];
+  const since = new Date(Date.now() - days * 24 * 60 * 60 * 1000).toISOString();
+
+  const repoResults = await Promise.all(
+    repos.map(async (repo) => {
+      const repoPath = join(basePath, repo);
+      if (!existsSync(repoPath)) return null;
+
+      try {
+        const [prs, issues] = await Promise.all([
+          ghJson<{ createdAt: string; mergedAt?: string; title: string; number: number; labels: { name: string }[] }[]>(
+            ['pr', 'list', '--state', 'all', '--json', 'number,title,createdAt,mergedAt,labels', '--limit', '50'],
+            repoPath,
+          ),
+          ghJson<{ state: string; closedAt?: string; title: string; number: number; labels: { name: string }[] }[]>(
+            ['issue', 'list', '--state', 'all', '--json', 'number,title,state,closedAt,labels', '--limit', '50'],
+            repoPath,
+          ),
+        ]);
+        return { repo, prs, issues };
+      } catch {
+        return null;
+      }
+    })
+  );
+
+  for (const result of repoResults) {
+    if (!result) continue;
+    const { repo, prs, issues } = result;
+
+    for (const pr of prs) {
+      const created = new Date(pr.createdAt);
+      if (created < new Date(since)) continue;
+
+      stats.prsOpened++;
+      if (pr.mergedAt) stats.prsMerged++;
+
+      const squad = detectSquadFromPR(pr, repo);
+      const squadStats = stats.bySquad.get(squad);
+      if (squadStats) {
+        squadStats.prsOpened++;
+        if (pr.mergedAt) squadStats.prsMerged++;
+        if (squadStats.recentPRs.length < 3) {
+          squadStats.recentPRs.push({
+            title: pr.title,
+            number: pr.number,
+            merged: !!pr.mergedAt,
+          });
+        }
+      }
+    }
+
+    for (const issue of issues) {
+      const squad = detectSquadFromIssue(issue, repo);
+      const squadStats = stats.bySquad.get(squad);
+
+      if (issue.state === 'CLOSED') {
+        const closed = new Date(issue.closedAt || 0);
+        if (closed >= new Date(since)) {
+          stats.issuesClosed++;
+          if (squadStats) {
+            squadStats.issuesClosed++;
+          }
+        }
+      } else {
+        stats.issuesOpen++;
+        if (squadStats) {
+          squadStats.issuesOpen++;
+          if (squadStats.recentIssues.length < 3) {
+            squadStats.recentIssues.push({
+              title: issue.title,
+              number: issue.number,
+              state: issue.state,
+            });
+          }
+        }
+      }
+    }
+  }
+
   return stats;
 }
 
@@ -539,13 +462,11 @@ export async function getMultiRepoGitStats(basePath: string, days: number = 30):
     recentCommits: [],
   };
 
-  // Collect all commits with full info for sorting
   const allCommits: CommitInfo[] = [];
 
   // Build list of valid repo sources
   const repoSources: Array<{ name: string; path: string }> = [];
 
-  // Check SQUAD_REPOS subdirectories
   for (const repo of SQUAD_REPOS) {
     const repoPath = join(basePath, repo);
     if (existsSync(repoPath) && existsSync(join(repoPath, '.git'))) {
@@ -553,76 +474,67 @@ export async function getMultiRepoGitStats(basePath: string, days: number = 30):
     }
   }
 
-  // Also check basePath itself (for single-project users where cwd IS the project)
   if (existsSync(join(basePath, '.git')) && !repoSources.some(s => s.path === basePath)) {
     repoSources.push({ name: basename(basePath), path: basePath });
   }
 
-  // Fetch git logs from all repos in parallel
+  // Fetch git logs from all repos in parallel using simple-git
   const repoResults = await Promise.all(
     repoSources.map(async ({ name: repo, path: repoPath }) => {
       try {
-        const { stdout } = await execAsync(
-          `git log --since="${days} days ago" --format="%H|%aN|%ad|%s" --date=short 2>/dev/null`,
-          { cwd: repoPath, encoding: 'utf-8', maxBuffer: 10 * 1024 * 1024 }
-        );
-        return { repo, repoPath, output: stdout.trim() };
+        const git = createGit(repoPath);
+        const log = await git.log({
+          '--since': `${days} days ago`,
+          format: { hash: '%H', author: '%aN', date: '%ad', message: '%s' },
+          '--date': 'short',
+        });
+        return { repo, repoPath, entries: log.all };
       } catch {
-        return { repo, repoPath, output: '' };
+        return { repo, repoPath, entries: [] as readonly { hash: string; author: string; date: string; message: string }[] };
       }
     })
   );
 
-  // Process results
-  for (const { repo, repoPath, output } of repoResults) {
-    if (!output) continue;
+  for (const { repo, repoPath, entries } of repoResults) {
+    if (entries.length === 0) continue;
 
-    const commits = output.split('\n').filter(l => l.trim());
     const authors = new Set<string>();
     let lastCommit = '';
 
-    for (const line of commits) {
-      const parts = line.split('|');
-      const [hash, author, date, ...messageParts] = parts;
-      const message = messageParts.join('|'); // Handle | in commit messages
+    for (const entry of entries) {
+      const { hash, author, date, message } = entry;
       if (!hash) continue;
 
       stats.totalCommits++;
       authors.add(author);
       if (!lastCommit) lastCommit = date;
 
-      // By day
       const dayCount = stats.commitsByDay.get(date) || 0;
       stats.commitsByDay.set(date, dayCount + 1);
 
-      // By author
       const authorCount = stats.commitsByAuthor.get(author) || 0;
       stats.commitsByAuthor.set(author, authorCount + 1);
 
-      // By repo
       const repoCount = stats.commitsByRepo.get(repo) || 0;
       stats.commitsByRepo.set(repo, repoCount + 1);
 
-      // Collect for recent commits
       allCommits.push({ hash, author, date, message, repo });
     }
 
     stats.repos.push({
       name: repo,
       path: repoPath,
-      commits: commits.length,
+      commits: entries.length,
       lastCommit,
       authors: Array.from(authors),
     });
   }
 
-  // Calculate derived stats
   stats.activeDays = stats.commitsByDay.size;
   stats.avgCommitsPerDay = stats.activeDays > 0
     ? Math.round((stats.totalCommits / days) * 10) / 10
     : 0;
 
-  // Find peak day
   let peakCount = 0;
   let peakDate = '';
   for (const [date, count] of stats.commitsByDay) {
@@ -635,7 +547,6 @@ export async function getMultiRepoGitStats(basePath: string, days: number = 30):
     stats.peakDay = { date: peakDate, count: peakCount };
   }
 
-  // Sort commits by date (most recent first) and take top 5
   stats.recentCommits = allCommits
     .sort((a, b) => b.date.localeCompare(a.date) || b.hash.localeCompare(a.hash))
     .slice(0, 5);
@@ -668,11 +579,7 @@ export interface OperationalStatus {
 
 /**
  * Fetch operational status: milestones + open PRs across repos.
- * Repos are discovered from squad definitions (SQUAD.md `repo` field).
- * Uses gh CLI — gracefully returns empty if gh is unavailable.
- * Fetches all repos in parallel for performance.
- *
- * @param repos - Array of "owner/repo" strings (e.g., ["agents-squads/squads-cli"])
+ * Uses gh CLI via execa — gracefully returns empty if gh is unavailable.
  */
 export async function fetchOperationalStatus(repos: string[]): Promise<OperationalStatus> {
   const result: OperationalStatus = { milestones: [], openPRs: [], error: null };
@@ -682,32 +589,39 @@ export async function fetchOperationalStatus(repos: string[]): Promise<Operation
   }
 
   try {
-    execSync('gh auth status 2>/dev/null', { stdio: 'pipe', timeout: 3000 });
+    const authCheck = await execa('gh', ['auth', 'status'], {
+      timeout: 3000,
+      reject: false,
+      stdio: ['pipe', 'pipe', 'pipe'],
+    });
+    if (authCheck.exitCode !== 0) {
+      result.error = 'gh not authenticated';
+      return result;
+    }
   } catch {
     result.error = 'gh not authenticated';
     return result;
   }
 
-  // Fetch all repos in parallel
   const repoResults = await Promise.all(
     repos.map(async (fullRepo) => {
       const repoShort = fullRepo.split('/').pop() || fullRepo;
       const milestones: OperationalStatus['milestones'] = [];
       const openPRs: OperationalStatus['openPRs'] = [];
 
-      // Fetch milestones and PRs concurrently per repo
       const [msResult, prResult] = await Promise.allSettled([
-        execAsync(
-          `gh api "repos/${fullRepo}/milestones?state=open" --jq '.[] | [.title, .open_issues, .closed_issues, .due_on] | @tsv' 2>/dev/null`,
-          { encoding: 'utf-8', timeout: 8000 }
-        ),
-        execAsync(
-          `gh pr list --repo "${fullRepo}" --state open --json number,title,baseRefName --jq '.[] | [.number, .baseRefName, .title] | @tsv' 2>/dev/null`,
-          { encoding: 'utf-8', timeout: 8000 }
-        ),
+        execa('gh', [
+          'api', `repos/${fullRepo}/milestones?state=open`,
+          '--jq', '.[] | [.title, .open_issues, .closed_issues, .due_on] | @tsv',
+        ], { timeout: 8000, reject: false, stdio: ['pipe', 'pipe', 'pipe'] }),
+        execa('gh', [
+          'pr', 'list', '--repo', fullRepo, '--state', 'open',
+          '--json', 'number,title,baseRefName',
+          '--jq', '.[] | [.number, .baseRefName, .title] | @tsv',
+        ], { timeout: 8000, reject: false, stdio: ['pipe', 'pipe', 'pipe'] }),
       ]);
 
-      if (msResult.status === 'fulfilled') {
+      if (msResult.status === 'fulfilled' && msResult.value.exitCode === 0) {
         for (const line of msResult.value.stdout.trim().split('\n').filter(l => l.trim())) {
           const [title, open, closed, dueOn] = line.split('\t');
           const openIssues = parseInt(open) || 0;
@@ -725,7 +639,7 @@ export async function fetchOperationalStatus(repos: string[]): Promise<Operation
         }
       }
 
-      if (prResult.status === 'fulfilled') {
+      if (prResult.status === 'fulfilled' && prResult.value.exitCode === 0) {
         for (const line of prResult.value.stdout.trim().split('\n').filter(l => l.trim())) {
           const [num, base, ...titleParts] = line.split('\t');
           openPRs.push({
@@ -754,12 +668,10 @@ export async function getActivitySparkline(basePath: string, days: number = 7): 
   const activity: number[] = [];
   const now = new Date();
 
-  // Initialize activity array with zeros for each day
   for (let i = days - 1; i >= 0; i--) {
     activity.push(0);
   }
 
-  // Build list of valid repo sources
   const sparklineRepos: Array<string> = [];
   for (const repo of SQUAD_REPOS) {
     const repoPath = join(basePath, repo);
@@ -767,31 +679,28 @@ export async function getActivitySparkline(basePath: string, days: number = 7): 
       sparklineRepos.push(repoPath);
     }
   }
-  // Also check basePath itself (for single-project users where cwd IS the project)
   if (existsSync(join(basePath, '.git')) && !sparklineRepos.includes(basePath)) {
     sparklineRepos.push(basePath);
   }
 
-  // Fetch git logs from all repos in parallel
   const results = await Promise.all(
     sparklineRepos.map(async (repoPath) => {
       try {
-        const { stdout } = await execAsync(
-          `git log --since="${days} days ago" --format="%ad" --date=short 2>/dev/null`,
-          { cwd: repoPath, encoding: 'utf-8', maxBuffer: 10 * 1024 * 1024 }
-        );
-        return stdout.trim();
+        const git = createGit(repoPath);
+        const log = await git.log({
+          '--since': `${days} days ago`,
+          format: { date: '%ad' },
+          '--date': 'short',
+        });
+        return log.all.map(e => e.date);
       } catch {
-        return '';
+        return [] as string[];
       }
     })
   );
 
-  // Process results
-  for (const output of results) {
-    if (!output) continue;
-
-    for (const dateStr of output.split('\n')) {
+  for (const dates of results) {
+    for (const dateStr of dates) {
       const commitDate = new Date(dateStr);
       const daysAgo = Math.floor((now.getTime() - commitDate.getTime()) / (1000 * 60 * 60 * 24));
       const index = days - 1 - daysAgo;

@@ -1,5 +1,5 @@
 import { existsSync, readFileSync, writeFileSync, mkdirSync } from 'fs';
-import { join } from 'path';
+import { join, basename } from 'path';
 import { homedir, platform, release } from 'os';
 import { randomUUID } from 'crypto';
 import { version as cliVersion } from '../version.js';
@@ -79,7 +79,7 @@ function getSystemContext(): Record<string, string | undefined> {
     os: platform(), // darwin, linux, win32
     osVersion: release(),
     nodeVersion: process.version,
-    shell: process.env.SHELL?.split('/').pop() || process.env.ComSpec?.split('\\').pop(),
+    shell: process.env.SHELL ? basename(process.env.SHELL) : process.env.ComSpec ? basename(process.env.ComSpec) : undefined,
     terminal: process.env.TERM_PROGRAM || undefined,
     ci: process.env.CI === 'true' ? 'true' : undefined,
     userType: detectUserType(),
@@ -411,5 +411,7 @@ export function registerExitHandler(): void {
   };
 
   process.on('SIGINT', () => signalHandler('SIGINT'));
-  process.on('SIGTERM', () => signalHandler('SIGTERM'));
+  if (process.platform !== 'win32') {
+    process.on('SIGTERM', () => signalHandler('SIGTERM'));
+  }
 }

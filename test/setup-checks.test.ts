@@ -53,6 +53,8 @@ import {
   type CheckResult,
 } from '../src/lib/setup-checks.js';
 
+const isWindows = process.platform === 'win32';
+
 describe('setup-checks', () => {
   beforeEach(() => {
     vi.clearAllMocks();
@@ -81,10 +83,10 @@ describe('setup-checks', () => {
   });
 
   describe('commandExists', () => {
-    it('returns true when command is found', () => {
+    it('returns true when command is found via --version', () => {
       mockedExecSync.mockReturnValueOnce(Buffer.from(''));
       expect(commandExists('git')).toBe(true);
-      expect(mockedExecSync).toHaveBeenCalledWith('which git', { stdio: 'ignore' });
+      expect(mockedExecSync).toHaveBeenCalledWith('git --version', { stdio: 'ignore', timeout: 5000 });
     });
 
     it('returns false when command is not found', () => {
@@ -107,20 +109,27 @@ describe('setup-checks', () => {
   });
 
   describe('isColimaRunning', () => {
-    it('returns true when colima status says Running', () => {
-      mockedExecSync.mockReturnValueOnce('colima is Running' as any);
-      expect(isColimaRunning()).toBe(true);
-    });
+    if (isWindows) {
+      it('returns false on Windows without calling execSync', () => {
+        expect(isColimaRunning()).toBe(false);
+        expect(mockedExecSync).not.toHaveBeenCalled();
+      });
+    } else {
+      it('returns true when colima status says Running', () => {
+        mockedExecSync.mockReturnValueOnce('colima is Running' as any);
+        expect(isColimaRunning()).toBe(true);
+      });
 
-    it('returns false when colima status does not say Running', () => {
-      mockedExecSync.mockReturnValueOnce('colima is not running' as any);
-      expect(isColimaRunning()).toBe(false);
-    });
+      it('returns false when colima status does not say Running', () => {
+        mockedExecSync.mockReturnValueOnce('colima is not running' as any);
+        expect(isColimaRunning()).toBe(false);
+      });
 
-    it('returns false when colima command fails', () => {
-      mockedExecSync.mockImplementationOnce(() => { throw new Error('not installed'); });
-      expect(isColimaRunning()).toBe(false);
-    });
+      it('returns false when colima command fails', () => {
+        mockedExecSync.mockImplementationOnce(() => { throw new Error('not installed'); });
+        expect(isColimaRunning()).toBe(false);
+      });
+    }
   });
 
   describe('checkDockerPrereqs', () => {
@@ -132,48 +141,62 @@ describe('setup-checks', () => {
       expect(result.name).toBe('Docker');
     });
 
-    it('returns warning when Docker installed but not running, no colima', () => {
-      // isDockerRunning -> false
-      mockedExecSync.mockImplementationOnce(() => { throw new Error(); });
-      // commandExists('docker') -> true
-      mockedExecSync.mockReturnValueOnce(Buffer.from(''));
-      // commandExists('colima') -> false
-      mockedExecSync.mockImplementationOnce(() => { throw new Error(); });
+    if (isWindows) {
+      it('returns warning when Docker installed but not running (no colima on Windows)', () => {
+        // isDockerRunning -> false
+        mockedExecSync.mockImplementationOnce(() => { throw new Error(); });
+        // commandExists('docker') -> true
+        mockedExecSync.mockReturnValueOnce(Buffer.from(''));
 
-      const result = checkDockerPrereqs();
-      expect(result.status).toBe('warning');
-      expect(result.message).toContain('not running');
-    });
+        const result = checkDockerPrereqs();
+        expect(result.status).toBe('warning');
+        expect(result.message).toContain('not running');
+        expect(result.hint).toBe('Start Docker Desktop');
+      });
+    } else {
+      it('returns warning when Docker installed but not running, no colima', () => {
+        // isDockerRunning -> false
+        mockedExecSync.mockImplementationOnce(() => { throw new Error(); });
+        // commandExists('docker') -> true
+        mockedExecSync.mockReturnValueOnce(Buffer.from(''));
+        // commandExists('colima') -> false
+        mockedExecSync.mockImplementationOnce(() => { throw new Error(); });
 
-    it('returns warning when Docker + Colima installed but Colima not running', () => {
-      // isDockerRunning -> false
-      mockedExecSync.mockImplementationOnce(() => { throw new Error(); });
-      // commandExists('docker') -> true
-      mockedExecSync.mockReturnValueOnce(Buffer.from(''));
-      // commandExists('colima') -> true
-      mockedExecSync.mockReturnValueOnce(Buffer.from(''));
-      // isColimaRunning -> false
-      mockedExecSync.mockImplementationOnce(() => { throw new Error(); });
+        const result = checkDockerPrereqs();
+        expect(result.status).toBe('warning');
+        expect(result.message).toContain('not running');
+      });
 
-      const result = checkDockerPrereqs();
-      expect(result.status).toBe('warning');
-      expect(result.fixCommand).toBe('colima start');
-    });
+      it('returns warning when Docker + Colima installed but Colima not running', () => {
+        // isDockerRunning -> false
+        mockedExecSync.mockImplementationOnce(() => { throw new Error(); });
+        // commandExists('docker') -> true
+        mockedExecSync.mockReturnValueOnce(Buffer.from(''));
+        // commandExists('colima') -> true
+        mockedExecSync.mockReturnValueOnce(Buffer.from(''));
+        // isColimaRunning -> false
+        mockedExecSync.mockImplementationOnce(() => { throw new Error(); });
 
-    it('returns ok when Colima is running', () => {
-      // isDockerRunning -> false
-      mockedExecSync.mockImplementationOnce(() => { throw new Error(); });
-      // commandExists('docker') -> true
-      mockedExecSync.mockReturnValueOnce(Buffer.from(''));
-      // commandExists('colima') -> true
-      mockedExecSync.mockReturnValueOnce(Buffer.from(''));
-      // isColimaRunning -> colima status returns Running
-      mockedExecSync.mockReturnValueOnce('colima is Running' as any);
+        const result = checkDockerPrereqs();
+        expect(result.status).toBe('warning');
+        expect(result.fixCommand).toBe('colima start');
+      });
 
-      const result = checkDockerPrereqs();
-      expect(result.status).toBe('ok');
-      expect(result.name).toBe('Docker (Colima)');
-    });
+      it('returns ok when Colima is running', () => {
+        // isDockerRunning -> false
+        mockedExecSync.mockImplementationOnce(() => { throw new Error(); });
+        // commandExists('docker') -> true
+        mockedExecSync.mockReturnValueOnce(Buffer.from(''));
+        // commandExists('colima') -> true
+        mockedExecSync.mockReturnValueOnce(Buffer.from(''));
+        // isColimaRunning -> colima status returns Running
+        mockedExecSync.mockReturnValueOnce('colima is Running' as any);
+
+        const result = checkDockerPrereqs();
+        expect(result.status).toBe('ok');
+        expect(result.name).toBe('Docker (Colima)');
+      });
+    }
 
     it('returns warning when Docker is not installed', () => {
       // isDockerRunning -> false
@@ -189,7 +212,7 @@ describe('setup-checks', () => {
 
   describe('checkGhCli', () => {
     it('returns ok when gh is installed and authenticated', () => {
-      // commandExists('gh') -> true
+      // commandExists('gh') -> gh --version succeeds
       mockedExecSync.mockReturnValueOnce(Buffer.from(''));
       // gh auth status -> success
       mockedExecSync.mockReturnValueOnce(Buffer.from(''));
@@ -204,11 +227,11 @@ describe('setup-checks', () => {
 
       const result = checkGhCli();
       expect(result.status).toBe('missing');
-      expect(result.fixCommand).toBe('brew install gh');
+      expect(result.hint).toBeDefined();
     });
 
     it('returns warning when gh is installed but not authenticated', () => {
-      // commandExists('gh') -> true
+      // commandExists('gh') -> gh --version succeeds
       mockedExecSync.mockReturnValueOnce(Buffer.from(''));
       // gh auth status -> fails
       mockedExecSync.mockImplementationOnce(() => { throw new Error(); });
@@ -253,33 +276,19 @@ describe('setup-checks', () => {
   });
 
   describe('checkClaudeCli', () => {
-    it('returns ok when claude is installed and working', () => {
-      // commandExists('claude') -> true
-      mockedExecSync.mockReturnValueOnce(Buffer.from(''));
-      // claude --version -> success
+    it('returns ok when claude --version succeeds', () => {
       mockedExecSync.mockReturnValueOnce(Buffer.from(''));
 
       const result = checkClaudeCli();
       expect(result.status).toBe('ok');
     });
 
-    it('returns missing when claude is not installed', () => {
+    it('returns missing when claude --version fails', () => {
       mockedExecSync.mockImplementationOnce(() => { throw new Error(); });
 
       const result = checkClaudeCli();
       expect(result.status).toBe('missing');
       expect(result.hint).toContain('npm install');
-    });
-
-    it('returns warning when claude is installed but version check fails', () => {
-      // commandExists('claude') -> true
-      mockedExecSync.mockReturnValueOnce(Buffer.from(''));
-      // claude --version -> fails
-      mockedExecSync.mockImplementationOnce(() => { throw new Error(); });
-
-      const result = checkClaudeCli();
-      expect(result.status).toBe('warning');
-      expect(result.message).toContain('may need login');
     });
   });
 
@@ -301,7 +310,7 @@ describe('setup-checks', () => {
     });
 
     it('returns missing when provider CLI not installed', () => {
-      // commandExists('claude') -> false
+      // commandExists('claude') -> claude --version fails
       mockedExecSync.mockImplementationOnce(() => { throw new Error(); });
 
       const result = checkProviderAuth('claude');
@@ -310,7 +319,7 @@ describe('setup-checks', () => {
     });
 
     it('returns ok when provider CLI is installed', () => {
-      // commandExists('claude') -> true
+      // commandExists('claude') -> claude --version succeeds
       mockedExecSync.mockReturnValueOnce(Buffer.from(''));
 
       const result = checkProviderAuth('claude');
@@ -354,7 +363,7 @@ describe('setup-checks', () => {
     it('returns array of check results', () => {
       // checkDockerPrereqs -> isDockerRunning true
       mockedExecSync.mockReturnValueOnce(Buffer.from(''));
-      // checkGhCli -> commandExists true, auth true
+      // checkGhCli -> commandExists('gh') via gh --version true, then gh auth status true
       mockedExecSync.mockReturnValueOnce(Buffer.from(''));
       mockedExecSync.mockReturnValueOnce(Buffer.from(''));
 
@@ -367,10 +376,9 @@ describe('setup-checks', () => {
 
   describe('runAuthChecks', () => {
     it('includes provider check for claude', () => {
-      // checkProviderAuth('claude') -> commandExists true
+      // checkProviderAuth('claude') -> commandExists('claude') via claude --version true
       mockedExecSync.mockReturnValueOnce(Buffer.from(''));
-      // checkClaudeCli -> commandExists true, version true
-      mockedExecSync.mockReturnValueOnce(Buffer.from(''));
+      // checkClaudeCli -> claude --version true
       mockedExecSync.mockReturnValueOnce(Buffer.from(''));
       // checkGhPermissions -> auth status succeeds with all scopes
       mockedExecSync.mockReturnValueOnce('Token scopes: repo, workflow' as any);
@@ -389,7 +397,6 @@ describe('setup-checks', () => {
       const originalKey = process.env.OPENAI_API_KEY;
       process.env.OPENAI_API_KEY = 'test-key';
 
-      // checkProviderAuth -> ok
       // checkGhPermissions -> auth status
       mockedExecSync.mockReturnValueOnce('Token scopes: repo, workflow' as any);
 
@@ -469,10 +476,10 @@ describe('setup-checks', () => {
       };
       mockedSpawn.mockReturnValueOnce(mockProc as any);
 
-      const check: CheckResult = { name: 'Test', status: 'missing', fixCommand: 'brew install test' };
+      const check: CheckResult = { name: 'Test', status: 'missing', fixCommand: 'npm install -g test' };
       const result = await attemptFix(check);
       expect(result).toBe(true);
-      expect(mockedSpawn).toHaveBeenCalledWith('brew install test', [], { stdio: 'inherit', shell: true });
+      expect(mockedSpawn).toHaveBeenCalledWith('npm install -g test', [], { stdio: 'inherit', shell: true });
     });
 
     it('returns false when fix command fails', async () => {

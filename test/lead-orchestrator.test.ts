@@ -205,20 +205,25 @@ describe('lead-orchestrator', () => {
         executionId: 'exec-cmd-test',
         prompt: 'Solve issue #123',
         mcpConfigPath: '/home/user/.mcp.json',
-        sessionName: 'squads-cli-issue-solver'
       });
 
-      expect(command).toContain('cd \'/home/user/project\'');
       expect(command).toContain('claude --print');
       expect(command).toContain('--permission-mode acceptEdits');
-      expect(command).toContain('--mcp-config \'/home/user/.mcp.json\'');
       expect(command).toContain('Solve issue #123');
-      expect(command).toContain('EXIT_CODE=$?');
-      expect(command).toContain('exec-cmd-test-issue-solver.json');
-      expect(command).toContain('tmux kill-session');
+      expect(command).not.toContain('tmux');
+
+      if (process.platform === 'win32') {
+        expect(command).toContain('cd /d "/home/user/project"');
+        expect(command).toContain('--mcp-config "/home/user/.mcp.json"');
+      } else {
+        expect(command).toContain("cd '/home/user/project'");
+        expect(command).toContain("--mcp-config '/home/user/.mcp.json'");
+        expect(command).toContain('EXIT_CODE=$?');
+        expect(command).toContain('exec-cmd-test-issue-solver.json');
+      }
     });
 
-    it('escapes single quotes in prompt', () => {
+    it('escapes quotes in prompt', () => {
       const command = buildWorkerCommand({
         projectRoot: '/project',
         squad: 'cli',
@@ -226,10 +231,14 @@ describe('lead-orchestrator', () => {
         executionId: 'exec',
         prompt: "Fix the user's problem",
         mcpConfigPath: '/mcp.json',
-        sessionName: 'session'
       });
 
-      expect(command).toContain("user'\\''s");
+      if (process.platform === 'win32') {
+        // Windows uses double-quote escaping
+        expect(command).toContain("user's");
+      } else {
+        expect(command).toContain("user'\\''s");
+      }
     });
   });
 

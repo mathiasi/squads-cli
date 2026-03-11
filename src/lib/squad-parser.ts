@@ -1,5 +1,6 @@
 import { readFileSync, existsSync, readdirSync, writeFileSync } from 'fs';
 import { join, basename, dirname } from 'path';
+import { homedir } from 'os';
 import matter from 'gray-matter';
 import { resolveMcpConfig, type McpResolution } from './mcp-config.js';
 
@@ -671,7 +672,7 @@ function findProjectSkillsDir(): string | null {
  * Find the global skills directory (~/.claude/skills)
  */
 function findGlobalSkillsDir(): string | null {
-  const home = process.env.HOME || process.env.USERPROFILE || '';
+  const home = homedir();
   if (!home) return null;
 
   const skillsDir = join(home, '.claude', 'skills');

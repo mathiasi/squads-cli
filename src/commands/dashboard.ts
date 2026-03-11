@@ -497,7 +497,7 @@ async function fetchDashboardData(baseDir: string | null, skipGitHub: boolean): 
     // Git stats (local, parallel across repos, 1.5s timeout)
     baseDir ? timeout(getMultiRepoGitStats(baseDir, 30), 1500, null) : Promise.resolve(null),
     // GitHub stats (network, ~20-30s) - skip by default for fast mode
-    skipGitHub ? Promise.resolve(null) : Promise.resolve(baseDir ? getGitHubStatsOptimized(baseDir, 30) : null),
+    skipGitHub ? Promise.resolve(null) : (baseDir ? getGitHubStatsOptimized(baseDir, 30) : Promise.resolve(null)),
     // Langfuse costs (network, 2s timeout)
     timeout(fetchCostSummary(100), 2000, null),
     // Bridge stats (local network, 2s timeout)

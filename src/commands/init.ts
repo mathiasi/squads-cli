@@ -323,7 +323,7 @@ export async function initCommand(options: InitOptions): Promise<void> {
   ];
 
   // Check Git
-  const gitStatus = checkGitStatus(cwd);
+  const gitStatus = await checkGitStatus(cwd);
   if (!gitStatus.isGitRepo) {
     checks.push({
       name: 'Git Repository',

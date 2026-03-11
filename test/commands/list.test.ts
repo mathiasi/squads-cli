@@ -149,6 +149,7 @@ status: active
 
       expect(exitSpy).toHaveBeenCalledWith(1);
       exitSpy.mockRestore();
+      process.chdir(originalCwd);
       rmSync(emptyDir, { recursive: true, force: true });
     });
   });

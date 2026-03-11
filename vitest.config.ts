@@ -4,6 +4,11 @@ export default defineConfig({
   test: {
     globals: true,
     environment: 'node',
+    // Force ANSI color output in tests so terminal/color tests pass
+    // even when stdout is not a TTY (CI, Windows, piped output).
+    env: {
+      FORCE_COLOR: '1',
+    },
     include: ['test/**/*.test.ts'],
     // Run each test file in its own forked process so process.env mutations
     // (GIT_DIR deletions in E2E beforeAll hooks) don't leak across concurrently

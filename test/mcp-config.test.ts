@@ -96,16 +96,20 @@ describe('MCP Config', () => {
   describe('resolveMcpConfig', () => {
     // These tests mock the HOME directory to avoid touching real config
     const originalHome = process.env.HOME;
+    const originalUserProfile = process.env.USERPROFILE;
     const testHome = join(tmpdir(), 'mcp-resolve-test-' + Date.now());
 
     beforeEach(() => {
+      // Set both HOME (Unix) and USERPROFILE (Windows) so os.homedir() resolves correctly
       process.env.HOME = testHome;
+      process.env.USERPROFILE = testHome;
       mkdirSync(join(testHome, '.claude', 'mcp-configs'), { recursive: true });
       mkdirSync(join(testHome, '.claude', 'contexts'), { recursive: true });
     });
 
     afterEach(() => {
       process.env.HOME = originalHome;
+      process.env.USERPROFILE = originalUserProfile;
       if (existsSync(testHome)) {
         rmSync(testHome, { recursive: true, force: true });
       }

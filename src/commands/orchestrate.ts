@@ -13,8 +13,9 @@
 
 import { Command } from 'commander';
 import { spawn } from 'child_process';
-import { existsSync, readFileSync, readdirSync } from 'fs';
+import { existsSync, readFileSync, readdirSync, mkdirSync, writeFileSync } from 'fs';
 import { join } from 'path';
+import { homedir } from 'os';
 import {
   initEventsDir,
   buildLeadPrompt,
@@ -171,7 +172,7 @@ async function orchestrateSquad(
   const mcpServers = squad?.context?.mcp || [];
   const mcpConfigPath = mcpServers.length > 0
     ? resolveMcpConfigPath(squadName, mcpServers)
-    : join(process.env.HOME || '', '.claude.json');
+    : join(homedir(), '.claude.json');
 
   // Gather context for the lead
   const leadContext = gatherLeadContext(squadName, leadAgent);
@@ -199,8 +200,7 @@ TOOL PREFERENCE: Always prefer CLI tools over MCP servers:
 IMPORTANT: When updating state.md, use ISO timestamps (e.g., 2026-01-23T02:45:00Z) not just dates.
 This allows tracking multiple executions per day.`;
 
-  // Session name
-  const sessionName = `squads-lead-${squadName}-${Date.now()}`;
+  const timestamp = Date.now();
 
   if (options.foreground) {
     // Run lead in foreground (interactive)
@@ -226,35 +226,50 @@ This allows tracking multiple executions per day.`;
       writeLine(`\n${colors.cyan}Lead session ended (exit code: ${code})${colors.reset}`);
     });
   } else {
-    // Run lead in tmux (background)
-    const escapedPrompt = leadPrompt.replace(/'/g, "'\\''");
+    // Run lead in background (detached process with log file)
+    const logDir = join(projectRoot, '.agents', 'logs', squadName);
+    const logFile = join(logDir, `lead-${timestamp}.log`);
+    const pidFile = join(logDir, `lead-${timestamp}.pid`);
 
-    const claudeCmd = `cd '${projectRoot}' && claude --print --permission-mode bypassPermissions --mcp-config '${mcpConfigPath}' -- '${escapedPrompt}'; tmux kill-session -t ${sessionName} 2>/dev/null`;
+    if (!existsSync(logDir)) {
+      mkdirSync(logDir, { recursive: true });
+    }
 
-    const tmux = spawn('tmux', [
-      'new-session',
-      '-d',
-      '-s', sessionName,
-      '-x', '200',
-      '-y', '50',
-      '/bin/sh', '-c', claudeCmd,
-    ], {
-      stdio: 'ignore',
-      detached: true,
-      env: {
-        ...process.env,
-        SQUADS_SQUAD: squadName,
-        SQUADS_AGENT: leadAgent,
-        SQUADS_ROLE: 'lead',
-        SQUADS_EVENTS_DIR: eventsDir,
-      },
-    });
+    const isWindows = process.platform === 'win32';
+    const agentEnv = {
+      ...process.env,
+      SQUADS_SQUAD: squadName,
+      SQUADS_AGENT: leadAgent,
+      SQUADS_ROLE: 'lead',
+      SQUADS_EVENTS_DIR: eventsDir,
+    };
 
-    tmux.unref();
+    let shellScript: string;
+    if (isWindows) {
+      const escapedPrompt = leadPrompt.replace(/"/g, '\\"');
+      shellScript = `cd /d "${projectRoot}" && claude --print --permission-mode bypassPermissions --mcp-config "${mcpConfigPath}" -- "${escapedPrompt}" > "${logFile}" 2>&1`;
+    } else {
+      const escapedPrompt = leadPrompt.replace(/'/g, "'\\''");
+      shellScript = `cd '${projectRoot}' && claude --print --permission-mode bypassPermissions --mcp-config '${mcpConfigPath}' -- '${escapedPrompt}' > '${logFile}' 2>&1`;
+    }
+
+    const child = isWindows
+      ? spawn('cmd', ['/c', shellScript], { cwd: projectRoot, detached: true, stdio: 'ignore', env: agentEnv })
+      : spawn('sh', ['-c', shellScript], { cwd: projectRoot, detached: true, stdio: 'ignore', env: agentEnv });
+
+    child.unref();
+
+    if (child.pid) {
+      writeFileSync(pidFile, String(child.pid));
+    }
 
     writeLine(`\n${colors.green}Lead started in background${colors.reset}`);
-    writeLine(`  ${colors.dim}Session: ${sessionName}${colors.reset}`);
-    writeLine(`  ${colors.dim}Attach:  tmux attach -t ${sessionName}${colors.reset}`);
+    writeLine(`  ${colors.dim}Log: ${logFile}${colors.reset}`);
+    if (isWindows) {
+      writeLine(`  ${colors.dim}Monitor: powershell Get-Content -Path '${logFile}' -Wait${colors.reset}`);
+    } else {
+      writeLine(`  ${colors.dim}Monitor: tail -f ${logFile}${colors.reset}`);
+    }
 
     // Watch for events if verbose
     if (options.verbose) {
@@ -269,7 +284,8 @@ This allows tracking multiple executions per day.`;
 
       process.on('SIGINT', () => {
         stopWatching();
-        writeLine(`\n${colors.dim}Stopped watching. Lead continues in tmux.${colors.reset}`);
+        writeLine(`\n${colors.dim}Stopped watching. Lead continues in background.${colors.reset}`);
+        writeLine(`${colors.dim}Log: ${logFile}${colors.reset}`);
         process.exit(0);
       });
 

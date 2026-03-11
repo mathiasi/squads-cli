@@ -63,6 +63,7 @@ describe('session commands', () => {
       // Should not throw
       await expect(sessionStartCommand({ quiet: true })).resolves.toBeUndefined();
 
+      process.chdir(originalCwd);
       rmSync(noAgentsDir, { recursive: true, force: true });
     });
   });

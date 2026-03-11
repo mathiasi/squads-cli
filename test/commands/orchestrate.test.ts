@@ -5,6 +5,8 @@ vi.mock('fs', () => ({
   existsSync: vi.fn(),
   readFileSync: vi.fn(),
   readdirSync: vi.fn(),
+  mkdirSync: vi.fn(),
+  writeFileSync: vi.fn(),
 }));
 
 vi.mock('child_process', () => ({
@@ -66,7 +68,7 @@ const mockFindMemoryDir = vi.mocked(findMemoryDir);
 const mockWriteLine = vi.mocked(writeLine);
 
 function makeSpawnMock() {
-  return { on: vi.fn(), unref: vi.fn() };
+  return { on: vi.fn(), unref: vi.fn(), pid: 12345 };
 }
 
 function buildProgram() {
@@ -96,7 +98,7 @@ describe('registerOrchestrateCommand', () => {
     // Squad dir exists, no state file
     mockExistsSync.mockImplementation((p: unknown) => {
       const path = String(p);
-      return path.endsWith('/cli') || path.endsWith('SQUAD.md');
+      return path.endsWith('/cli') || path.endsWith('\\cli') || path.endsWith('SQUAD.md');
     });
     // Squad directory has lead + workers
     mockReaddirSync.mockReturnValue(['cli-lead.md', 'issue-solver.md', 'reviewer.md'] as never);
@@ -137,7 +139,10 @@ describe('registerOrchestrateCommand', () => {
 
   it('exits when no lead agent found in squad', async () => {
     // Squad dir exists but has no lead file
-    mockExistsSync.mockImplementation((p: unknown) => String(p).endsWith('/cli'));
+    mockExistsSync.mockImplementation((p: unknown) => {
+      const path = String(p);
+      return path.endsWith('/cli') || path.endsWith('\\cli');
+    });
     mockReaddirSync.mockReturnValue(['worker-a.md', 'worker-b.md'] as never);
 
     const mockExit = vi.spyOn(process, 'exit').mockImplementation(() => { throw new Error('exit:1'); });
@@ -153,25 +158,26 @@ describe('registerOrchestrateCommand', () => {
     mockExit.mockRestore();
   });
 
-  it('spawns tmux in background mode (default)', async () => {
+  it('spawns detached process in background mode (default)', async () => {
     const program = buildProgram();
     await program.parseAsync(['orchestrate', 'cli'], { from: 'user' });
 
+    const shellCmd = process.platform === 'win32' ? 'cmd' : 'sh';
     expect(mockSpawn).toHaveBeenCalledWith(
-      'tmux',
-      expect.arrayContaining(['new-session', '-d']),
+      shellCmd,
+      expect.any(Array),
       expect.objectContaining({ detached: true })
     );
     expect(mockWriteLine).toHaveBeenCalledWith(expect.stringContaining('background'));
   });
 
-  it('includes squad name in tmux session name', async () => {
+  it('includes squad name in log file path', async () => {
     const program = buildProgram();
     await program.parseAsync(['orchestrate', 'cli'], { from: 'user' });
 
-    const [, tmuxArgs] = mockSpawn.mock.calls[0];
-    const sessionIdx = tmuxArgs.indexOf('-s');
-    expect(tmuxArgs[sessionIdx + 1]).toContain('cli');
+    // Verify log file path shown to user contains squad name
+    expect(mockWriteLine).toHaveBeenCalledWith(expect.stringContaining('cli'));
+    expect(mockWriteLine).toHaveBeenCalledWith(expect.stringContaining('Log:'));
   });
 
   it('calls initEventsDir with process.cwd()', async () => {

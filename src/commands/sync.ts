@@ -738,8 +738,8 @@ async function syncLearningsToPostgres(verbose?: boolean): Promise<void> {
   const allLearnings: LearningEntry[] = [];
   for (const file of learningsFiles) {
     // Extract squad and agent from path: .agents/memory/<squad>/<agent>/learnings.md
-    const relativePath = file.replace(memoryDir + '/', '');
-    const parts = relativePath.split('/');
+    const relativePath = file.replace(memoryDir + '/', '').replace(memoryDir + '\\', '');
+    const parts = relativePath.split(/[\\/]/);
     const squad = parts[0] || 'unknown';
     const agent = parts.length > 2 ? parts[1] : null;
 

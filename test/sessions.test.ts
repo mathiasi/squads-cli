@@ -535,9 +535,28 @@ describe('sessions', () => {
   });
 
   describe('detectAIProcessesFast', () => {
+    const isWindows = process.platform === 'win32';
+
+    // Helper to create platform-appropriate mock output
+    function mockPsOutput(procs: { pid: number; name: string }[]): string {
+      if (isWindows) {
+        // WMIC CSV format: Node,CommandLine,Name,ProcessId
+        const header = 'Node,CommandLine,Name,ProcessId';
+        const lines = procs.map(p => `DESKTOP,${p.name},${p.name}.exe,${p.pid}`);
+        return [header, ...lines].join('\r\n');
+      }
+      // Unix ps format
+      const header = '  PID TTY      CMD';
+      const lines = procs.map(p => `${p.pid} pts/0   ${p.name}`);
+      return [header, ...lines].join('\n');
+    }
+
     it('returns empty array when no AI processes found', () => {
       const mockExecSync = vi.mocked(child_process.execSync);
-      mockExecSync.mockReturnValue('  PID TTY      CMD\n1234 pts/0   bash\n5678 pts/1   vim');
+      mockExecSync.mockReturnValue(mockPsOutput([
+        { pid: 1234, name: 'bash' },
+        { pid: 5678, name: 'vim' },
+      ]));
 
       const result = detectAIProcessesFast();
       expect(result).toEqual([]);
@@ -545,7 +564,10 @@ describe('sessions', () => {
 
     it('detects claude processes', () => {
       const mockExecSync = vi.mocked(child_process.execSync);
-      mockExecSync.mockReturnValue('  PID TTY      CMD\n1234 pts/0   claude\n5678 pts/1   bash');
+      mockExecSync.mockReturnValue(mockPsOutput([
+        { pid: 1234, name: 'claude' },
+        { pid: 5678, name: 'bash' },
+      ]));
 
       const result = detectAIProcessesFast();
       expect(result).toHaveLength(1);
@@ -559,12 +581,11 @@ describe('sessions', () => {
 
     it('detects multiple AI tool processes', () => {
       const mockExecSync = vi.mocked(child_process.execSync);
-      mockExecSync.mockReturnValue(
-        '  PID TTY      CMD\n' +
-        '1234 pts/0   claude\n' +
-        '2345 pts/1   cursor\n' +
-        '3456 pts/2   aider'
-      );
+      mockExecSync.mockReturnValue(mockPsOutput([
+        { pid: 1234, name: 'claude' },
+        { pid: 2345, name: 'cursor' },
+        { pid: 3456, name: 'aider' },
+      ]));
 
       const result = detectAIProcessesFast();
       expect(result).toHaveLength(3);
@@ -591,9 +612,25 @@ describe('sessions', () => {
   });
 
   describe('getLiveSessionSummaryFast', () => {
+    const isWindows = process.platform === 'win32';
+
+    function mockPsOutput(procs: { pid: number; name: string }[]): string {
+      if (isWindows) {
+        const header = 'Node,CommandLine,Name,ProcessId';
+        const lines = procs.map(p => `DESKTOP,${p.name},${p.name}.exe,${p.pid}`);
+        return [header, ...lines].join('\r\n');
+      }
+      const header = '  PID TTY      CMD';
+      const lines = procs.map(p => `${p.pid} pts/0   ${p.name}`);
+      return [header, ...lines].join('\n');
+    }
+
     it('returns count without squad breakdown', () => {
       const mockExecSync = vi.mocked(child_process.execSync);
-      mockExecSync.mockReturnValue('  PID TTY      CMD\n1234 pts/0   claude\n2345 pts/1   claude');
+      mockExecSync.mockReturnValue(mockPsOutput([
+        { pid: 1234, name: 'claude' },
+        { pid: 2345, name: 'claude' },
+      ]));
 
       const result = getLiveSessionSummaryFast();
       expect(result.totalSessions).toBe(2);
@@ -604,7 +641,9 @@ describe('sessions', () => {
 
     it('returns zero counts when no AI processes running', () => {
       const mockExecSync = vi.mocked(child_process.execSync);
-      mockExecSync.mockReturnValue('  PID TTY      CMD\n1234 pts/0   bash');
+      mockExecSync.mockReturnValue(mockPsOutput([
+        { pid: 1234, name: 'bash' },
+      ]));
 
       const result = getLiveSessionSummaryFast();
       expect(result.totalSessions).toBe(0);
@@ -614,9 +653,11 @@ describe('sessions', () => {
 
     it('groups multiple tools correctly', () => {
       const mockExecSync = vi.mocked(child_process.execSync);
-      mockExecSync.mockReturnValue(
-        '  PID TTY      CMD\n1234 pts/0   claude\n2345 pts/1   cursor\n3456 pts/2   claude'
-      );
+      mockExecSync.mockReturnValue(mockPsOutput([
+        { pid: 1234, name: 'claude' },
+        { pid: 2345, name: 'cursor' },
+        { pid: 3456, name: 'claude' },
+      ]));
 
       const result = getLiveSessionSummaryFast();
       expect(result.totalSessions).toBe(3);
@@ -645,9 +686,22 @@ describe('sessions', () => {
   });
 
   describe('getLiveSessionSummaryAsync', () => {
+    const isWindows = process.platform === 'win32';
+
+    function mockPsOutput(procs: { pid: number; name: string }[]): string {
+      if (isWindows) {
+        const header = 'Node,CommandLine,Name,ProcessId';
+        const lines = procs.map(p => `DESKTOP,${p.name},${p.name}.exe,${p.pid}`);
+        return [header, ...lines].join('\r\n');
+      }
+      const header = '  PID TTY      CMD';
+      const lines = procs.map(p => `${p.pid} pts/0   ${p.name}`);
+      return [header, ...lines].join('\n');
+    }
+
     it('returns session summary with squad detection', async () => {
       const mockExecSync = vi.mocked(child_process.execSync);
-      mockExecSync.mockReturnValue('  PID TTY      CMD\n1234 pts/0   claude');
+      mockExecSync.mockReturnValue(mockPsOutput([{ pid: 1234, name: 'claude' }]));
 
       // Pass '/' as projectRoot so any non-empty cwd matches the filter
       const result = await getLiveSessionSummaryAsync('/');
@@ -657,7 +711,7 @@ describe('sessions', () => {
 
     it('filters sessions to project root', async () => {
       const mockExecSync = vi.mocked(child_process.execSync);
-      mockExecSync.mockReturnValue('  PID TTY      CMD\n1234 pts/0   claude');
+      mockExecSync.mockReturnValue(mockPsOutput([{ pid: 1234, name: 'claude' }]));
 
       // With a non-matching project root, all sessions should be filtered out
       const result = await getLiveSessionSummaryAsync('/nonexistent/path');
@@ -666,30 +720,49 @@ describe('sessions', () => {
   });
 
   describe('detectAIProcesses (sync, backwards compatible)', () => {
+    const isWindows = process.platform === 'win32';
+
     it('returns processes with cwd attempted', () => {
       const mockExecSync = vi.mocked(child_process.execSync);
-      // First call: ps
-      mockExecSync.mockReturnValueOnce('  PID TTY      CMD\n1234 pts/0   claude');
-      // Second call: lsof
-      mockExecSync.mockReturnValueOnce('/Users/test/agents-squads/hq');
+      if (isWindows) {
+        // First call: wmic for process list
+        mockExecSync.mockReturnValueOnce(
+          'Node,CommandLine,Name,ProcessId\r\nDESKTOP,claude,claude.exe,1234'
+        );
+        // Second call: wmic for executable path
+        mockExecSync.mockReturnValueOnce(
+          'ExecutablePath\r\nC:\\Users\\test\\agents-squads\\hq\\claude.exe'
+        );
+      } else {
+        // First call: ps
+        mockExecSync.mockReturnValueOnce('  PID TTY      CMD\n1234 pts/0   claude');
+        // Second call: lsof
+        mockExecSync.mockReturnValueOnce('/Users/test/agents-squads/hq');
+      }
 
       const result = detectAIProcesses();
       expect(result).toHaveLength(1);
-      expect(result[0]).toMatchObject({
-        pid: 1234,
-        tool: 'claude',
-        cwd: '/Users/test/agents-squads/hq',
-        squad: 'company',
-      });
+      expect(result[0].pid).toBe(1234);
+      expect(result[0].tool).toBe('claude');
+      // cwd detection is platform-specific; just verify it attempted
+      if (!isWindows) {
+        expect(result[0].cwd).toBe('/Users/test/agents-squads/hq');
+        expect(result[0].squad).toBe('company');
+      }
     });
 
-    it('handles lsof failure gracefully', () => {
+    it('handles lsof/wmic failure gracefully', () => {
       const mockExecSync = vi.mocked(child_process.execSync);
-      // First call: ps
-      mockExecSync.mockReturnValueOnce('  PID TTY      CMD\n1234 pts/0   claude');
-      // Second call: lsof fails
+      if (isWindows) {
+        mockExecSync.mockReturnValueOnce(
+          'Node,CommandLine,Name,ProcessId\r\nDESKTOP,claude,claude.exe,1234'
+        );
+      } else {
+        mockExecSync.mockReturnValueOnce('  PID TTY      CMD\n1234 pts/0   claude');
+      }
+      // Second call fails
       mockExecSync.mockImplementationOnce(() => {
-        throw new Error('lsof failed');
+        throw new Error('command failed');
       });
 
       const result = detectAIProcesses();

@@ -7,8 +7,8 @@
  */
 
 import { execSync } from 'child_process';
-import { existsSync } from 'fs';
-import { join } from 'path';
+import { existsSync, readdirSync, readFileSync, statSync } from 'fs';
+import { join, basename, sep } from 'path';
 import {
   colors,
   RESET,
@@ -166,7 +166,7 @@ function checkAuth(): AuthResult[] {
 
   // Google Cloud auth — show active account
   try {
-    const output = execSync('gcloud config get-value account 2>/dev/null', {
+    const output = execSync('gcloud config get-value account 2>&1', {
       encoding: 'utf-8',
       timeout: 5000,
     });
@@ -236,17 +236,15 @@ function checkProject(): ProjectResult {
 
   if (existsSync(squadsDir)) {
     try {
-      const entries = execSync(`ls -d ${squadsDir}/*/SQUAD.md 2>/dev/null | wc -l`, {
-        encoding: 'utf-8',
-        timeout: 3000,
-      });
-      squadCount = parseInt(entries.trim()) || 0;
+      const squadDirs = readdirSync(squadsDir, { withFileTypes: true })
+        .filter(d => d.isDirectory() && existsSync(join(squadsDir, d.name, 'SQUAD.md')));
+      squadCount = squadDirs.length;
 
-      const agents = execSync(`find ${squadsDir} -name "*.md" ! -name "SQUAD.md" 2>/dev/null | wc -l`, {
-        encoding: 'utf-8',
-        timeout: 3000,
-      });
-      agentCount = parseInt(agents.trim()) || 0;
+      for (const dir of squadDirs) {
+        const files = readdirSync(join(squadsDir, dir.name))
+          .filter(f => f.endsWith('.md') && f !== 'SQUAD.md');
+        agentCount += files.length;
+      }
     } catch { /* ignore */ }
   }
 
@@ -272,38 +270,68 @@ interface RunningSquad {
 
 function checkRunningSquads(): RunningSquad[] {
   try {
-    const output = execSync('ps aux 2>/dev/null', { encoding: 'utf-8', timeout: 3000 });
+    const isWindows = process.platform === 'win32';
+    let output: string;
+
+    if (isWindows) {
+      // On Windows, use wmic to get process command lines
+      output = execSync('wmic process where "commandline like \'%squads run%\'" get processid,commandline /format:list 2>NUL', {
+        encoding: 'utf-8',
+        timeout: 3000,
+      });
+    } else {
+      output = execSync('ps aux 2>/dev/null', { encoding: 'utf-8', timeout: 3000 });
+    }
+
     const results: RunningSquad[] = [];
 
-    for (const line of output.split('\n')) {
-      if (!line.includes('squads run') || line.includes('grep')) continue;
+    if (isWindows) {
+      // Parse wmic output (key=value pairs separated by blank lines)
+      const blocks = output.split(/\r?\n\r?\n/).filter(b => b.trim());
+      for (const block of blocks) {
+        const cmdMatch = block.match(/CommandLine=(.+)/);
+        const pidMatch = block.match(/ProcessId=(\d+)/);
+        if (!cmdMatch || !pidMatch) continue;
+        const fullCmd = cmdMatch[1];
+        const pid = pidMatch[1];
 
-      const parts = line.trim().split(/\s+/);
-      const pid = parts[1];
-      const fullCmd = parts.slice(10).join(' ');
+        const squadMatch = fullCmd.match(/squads\s+run\s+(\S+)/);
+        if (!squadMatch) continue;
 
-      // Extract squad name from "squads run <squad>"
-      const squadMatch = fullCmd.match(/squads\s+run\s+(\S+)/);
-      if (!squadMatch) continue;
+        const squad = squadMatch[1];
+        const taskMatch = fullCmd.match(/--task\s+(.+?)(?:\s+--|$)/);
+        const task = taskMatch ? taskMatch[1].replace(/^["']|["']$/g, '') : undefined;
 
-      const squad = squadMatch[1];
-
-      // Extract task if present
-      const taskMatch = fullCmd.match(/--task\s+(.+?)(?:\s+--|$)/);
-      const task = taskMatch ? taskMatch[1].replace(/^["']|["']$/g, '') : undefined;
-
-      // Calculate elapsed from CPU time column (more reliable than START)
-      const timeCol = parts[9]; // TIME column (mm:ss or h:mm:ss)
-      let elapsed: string | undefined;
-      if (timeCol && timeCol.includes(':')) {
-        const timeParts = timeCol.split(':').map(Number);
-        if (timeParts.length === 2 && timeParts.every(n => !isNaN(n))) {
-          const totalMins = timeParts[0];
-          elapsed = totalMins < 60 ? `${totalMins}m` : `${Math.floor(totalMins / 60)}h${totalMins % 60}m`;
-        }
+        results.push({ squad, pid, task });
       }
+    } else {
+      for (const line of output.split('\n')) {
+        if (!line.includes('squads run') || line.includes('grep')) continue;
 
-      results.push({ squad, pid, elapsed, task });
+        const parts = line.trim().split(/\s+/);
+        const pid = parts[1];
+        const fullCmd = parts.slice(10).join(' ');
+
+        const squadMatch = fullCmd.match(/squads\s+run\s+(\S+)/);
+        if (!squadMatch) continue;
+
+        const squad = squadMatch[1];
+        const taskMatch = fullCmd.match(/--task\s+(.+?)(?:\s+--|$)/);
+        const task = taskMatch ? taskMatch[1].replace(/^["']|["']$/g, '') : undefined;
+
+        // Calculate elapsed from CPU time column
+        const timeCol = parts[9];
+        let elapsed: string | undefined;
+        if (timeCol && timeCol.includes(':')) {
+          const timeParts = timeCol.split(':').map(Number);
+          if (timeParts.length === 2 && timeParts.every(n => !isNaN(n))) {
+            const totalMins = timeParts[0];
+            elapsed = totalMins < 60 ? `${totalMins}m` : `${Math.floor(totalMins / 60)}h${totalMins % 60}m`;
+          }
+        }
+
+        results.push({ squad, pid, elapsed, task });
+      }
     }
 
     return results;
@@ -314,26 +342,57 @@ function checkRunningSquads(): RunningSquad[] {
 
 function checkDaemon(): { running: boolean; pid?: string; routines?: number } {
   try {
-    const output = execSync('ps aux 2>/dev/null', { encoding: 'utf-8', timeout: 3000 });
-    for (const line of output.split('\n')) {
-      if (line.includes('squads autonomous') && !line.includes('grep')) {
-        const pid = line.trim().split(/\s+/)[1];
-        // Try to count routines
-        let routines = 0;
-        try {
-          const root = findProjectRoot();
-          if (root) {
-            const count = execSync(
-              `grep -r "schedule:" ${join(root, '.agents', 'squads')}/*/SQUAD.md 2>/dev/null | wc -l`,
-              { encoding: 'utf-8', timeout: 3000 }
-            );
-            routines = parseInt(count.trim()) || 0;
-          }
-        } catch { /* ignore */ }
-        return { running: true, pid, routines };
+    const isWindows = process.platform === 'win32';
+    let output: string;
+
+    if (isWindows) {
+      output = execSync('wmic process where "commandline like \'%squads autonomous%\'" get processid,commandline /format:list 2>NUL', {
+        encoding: 'utf-8',
+        timeout: 3000,
+      });
+    } else {
+      output = execSync('ps aux 2>/dev/null', { encoding: 'utf-8', timeout: 3000 });
+    }
+
+    let daemonPid: string | undefined;
+
+    if (isWindows) {
+      const pidMatch = output.match(/ProcessId=(\d+)/);
+      const cmdMatch = output.match(/CommandLine=(.+)/);
+      if (pidMatch && cmdMatch && cmdMatch[1].includes('squads autonomous')) {
+        daemonPid = pidMatch[1];
+      }
+    } else {
+      for (const line of output.split('\n')) {
+        if (line.includes('squads autonomous') && !line.includes('grep')) {
+          daemonPid = line.trim().split(/\s+/)[1];
+          break;
+        }
       }
     }
-    return { running: false };
+
+    if (!daemonPid) return { running: false };
+
+    // Count routines by reading SQUAD.md files
+    let routines = 0;
+    try {
+      const root = findProjectRoot();
+      if (root) {
+        const squadsDir = join(root, '.agents', 'squads');
+        if (existsSync(squadsDir)) {
+          const dirs = readdirSync(squadsDir, { withFileTypes: true }).filter(d => d.isDirectory());
+          for (const dir of dirs) {
+            const squadFile = join(squadsDir, dir.name, 'SQUAD.md');
+            if (existsSync(squadFile)) {
+              const content = readFileSync(squadFile, 'utf-8');
+              if (content.includes('schedule:')) routines++;
+            }
+          }
+        }
+      }
+    } catch { /* ignore */ }
+
+    return { running: true, pid: daemonPid, routines };
   } catch {
     return { running: false };
   }
@@ -352,26 +411,40 @@ function getRecentTranscripts(projectRoot: string): RecentTranscript[] {
     const convDir = join(projectRoot, '.agents', 'conversations');
     if (!existsSync(convDir)) return [];
 
-    const output = execSync(
-      `find ${convDir} -name "*.md" -mmin -1440 -exec stat -f "%m %N" {} + 2>/dev/null | sort -rn | head -10`,
-      { encoding: 'utf-8', timeout: 5000 }
-    );
+    // Collect all .md files with their modification times
+    const oneDayAgo = Date.now() - 24 * 60 * 60 * 1000;
+    const files: { filePath: string; mtime: number }[] = [];
+
+    const squadDirs = readdirSync(convDir, { withFileTypes: true }).filter(d => d.isDirectory());
+    for (const dir of squadDirs) {
+      const dirPath = join(convDir, dir.name);
+      try {
+        const mdFiles = readdirSync(dirPath).filter(f => f.endsWith('.md'));
+        for (const f of mdFiles) {
+          const filePath = join(dirPath, f);
+          const stat = statSync(filePath);
+          if (stat.mtimeMs >= oneDayAgo) {
+            files.push({ filePath, mtime: stat.mtimeMs });
+          }
+        }
+      } catch { /* ignore */ }
+    }
+
+    // Sort by mtime descending, take top 10
+    files.sort((a, b) => b.mtime - a.mtime);
+    const top = files.slice(0, 10);
 
     const results: RecentTranscript[] = [];
-    for (const line of output.trim().split('\n')) {
-      if (!line.trim()) continue;
-      const [timestamp, filePath] = line.trim().split(' ', 2);
-      if (!filePath) continue;
-
-      const pathParts = filePath.split('/');
-      const squad = pathParts[pathParts.length - 2];
-      const file = pathParts[pathParts.length - 1];
+    for (const { filePath, mtime } of top) {
+      const squad = basename(join(filePath, '..'));
+      const file = basename(filePath);
 
       // Read first few lines for metadata
       let turns = '?';
       let cost = '?';
       try {
-        const head = execSync(`head -5 "${filePath}" 2>/dev/null`, { encoding: 'utf-8', timeout: 2000 });
+        const content = readFileSync(filePath, 'utf-8');
+        const head = content.split('\n').slice(0, 5).join('\n');
         const turnsMatch = head.match(/Turns:\s*(\d+)/);
         const costMatch = head.match(/cost:\s*\$?([\d.]+)/);
         if (turnsMatch) turns = turnsMatch[1];
@@ -379,7 +452,7 @@ function getRecentTranscripts(projectRoot: string): RecentTranscript[] {
       } catch { /* ignore */ }
 
       // Time ago
-      const secs = Math.floor(Date.now() / 1000 - parseInt(timestamp));
+      const secs = Math.floor((Date.now() - mtime) / 1000);
       let ago: string;
       if (secs < 60) ago = 'just now';
       else if (secs < 3600) ago = `${Math.floor(secs / 60)}m ago`;

@@ -62,13 +62,13 @@ export interface AIProcess {
 
 // Supported AI coding tools (process names to detect)
 const AI_TOOL_PATTERNS: { pattern: RegExp; name: string }[] = [
-  { pattern: /^claude$/, name: 'claude' },
-  { pattern: /^cursor$/i, name: 'cursor' },
-  { pattern: /^aider$/, name: 'aider' },
-  { pattern: /^gemini$/i, name: 'gemini' },
-  { pattern: /^copilot$/i, name: 'copilot' },
-  { pattern: /^cody$/i, name: 'cody' },
-  { pattern: /^continue$/i, name: 'continue' },
+  { pattern: /\bclaude\b/, name: 'claude' },
+  { pattern: /\bcursor\b/i, name: 'cursor' },
+  { pattern: /\baider\b/, name: 'aider' },
+  { pattern: /\bgemini\b/i, name: 'gemini' },
+  { pattern: /\bcopilot\b/i, name: 'copilot' },
+  { pattern: /\bcody\b/i, name: 'cody' },
+  { pattern: /\bcontinue\b/i, name: 'continue' },
 ];
 
 // Session is stale after 5 minutes without heartbeat
@@ -169,8 +169,8 @@ function appendEvent(event: SessionEvent): void {
  * Detect which squad based on current working directory
  */
 export function detectSquad(cwd: string = process.cwd()): string | null {
-  // Pattern: .../agents-squads/{domain}/...
-  const match = cwd.match(/agents-squads\/([^/]+)/);
+  // Pattern: .../agents-squads/{domain}/... (supports both / and \ separators)
+  const match = cwd.match(/agents-squads[/\\]([^/\\]+)/);
   if (match) {
     const dir = match[1];
     return SQUAD_DIR_MAP[dir] || dir;
@@ -185,47 +185,87 @@ export function detectSquad(cwd: string = process.cwd()): string | null {
  */
 export function detectAIProcessesFast(): AIProcess[] {
   const processes: AIProcess[] = [];
+  const isWindows = process.platform === 'win32';
 
   try {
-    // Get all processes - we'll filter for AI tools
-    // Short timeout for responsiveness - this is called during dashboard render
-    const psOutput = execSync('ps -eo pid,tty,comm 2>/dev/null', {
-      encoding: 'utf-8',
-      timeout: 2000, // Reduced from 5s for faster CLI response
-    }).trim();
+    let lines: string[];
 
-    if (!psOutput) return [];
+    if (isWindows) {
+      // On Windows, use wmic to get process info
+      const output = execSync('wmic process get processid,name,commandline /format:csv 2>NUL', {
+        encoding: 'utf-8',
+        timeout: 2000,
+      }).trim();
 
-    const lines = psOutput.split('\n').filter(line => line.trim());
+      lines = output.split(/\r?\n/).filter(line => line.trim());
+      // Skip CSV header
+      if (lines.length > 0) lines = lines.slice(1);
 
-    for (const line of lines) {
-      const parts = line.trim().split(/\s+/);
-      if (parts.length < 3) continue;
+      for (const line of lines) {
+        // CSV format: Node,CommandLine,Name,ProcessId
+        const cols = line.split(',');
+        if (cols.length < 4) continue;
+        const comm = cols.slice(1, -2).join(','); // CommandLine (may contain commas)
+        const name = cols[cols.length - 2];
+        const pid = parseInt(cols[cols.length - 1], 10);
+        if (isNaN(pid)) continue;
 
-      const pid = parseInt(parts[0], 10);
-      const tty = parts[1];
-      const comm = parts.slice(2).join(' '); // Process name (may have spaces)
-
-      if (isNaN(pid)) continue;
-
-      // Check if this is an AI coding tool
-      let toolName: string | null = null;
-      for (const { pattern, name } of AI_TOOL_PATTERNS) {
-        if (pattern.test(comm)) {
-          toolName = name;
-          break;
+        const fullText = `${name} ${comm}`;
+        let toolName: string | null = null;
+        for (const { pattern, name: tName } of AI_TOOL_PATTERNS) {
+          if (pattern.test(fullText)) {
+            toolName = tName;
+            break;
+          }
         }
+        if (!toolName) continue;
+
+        processes.push({
+          pid,
+          tty: '',
+          cwd: '',
+          squad: null,
+          tool: toolName,
+        });
       }
+    } else {
+      // Unix: use ps
+      const psOutput = execSync('ps -eo pid,tty,comm 2>/dev/null', {
+        encoding: 'utf-8',
+        timeout: 2000,
+      }).trim();
 
-      if (!toolName) continue;
+      if (!psOutput) return [];
 
-      processes.push({
-        pid,
-        tty,
-        cwd: '', // No cwd in fast mode
-        squad: null, // No squad detection in fast mode
-        tool: toolName,
-      });
+      lines = psOutput.split('\n').filter(line => line.trim());
+
+      for (const line of lines) {
+        const parts = line.trim().split(/\s+/);
+        if (parts.length < 3) continue;
+
+        const pid = parseInt(parts[0], 10);
+        const tty = parts[1];
+        const comm = parts.slice(2).join(' ');
+
+        if (isNaN(pid)) continue;
+
+        let toolName: string | null = null;
+        for (const { pattern, name } of AI_TOOL_PATTERNS) {
+          if (pattern.test(comm)) {
+            toolName = name;
+            break;
+          }
+        }
+        if (!toolName) continue;
+
+        processes.push({
+          pid,
+          tty,
+          cwd: '',
+          squad: null,
+          tool: toolName,
+        });
+      }
     }
   } catch {
     // Process detection failed (command not found, timeout, etc.)
@@ -242,11 +282,22 @@ async function getProcessCwd(pid: number): Promise<string> {
   return new Promise((resolve) => {
     try {
       const { exec } = require('child_process');
-      exec(`lsof -p ${pid} 2>/dev/null | grep cwd | awk '{print $NF}'`, {
+      const isWindows = process.platform === 'win32';
+      const cmd = isWindows
+        ? `wmic process where "processid=${pid}" get executablepath 2>NUL`
+        : `lsof -p ${pid} 2>/dev/null | grep cwd | awk '{print $NF}'`;
+      exec(cmd, {
         encoding: 'utf-8',
         timeout: 3000,
       }, (error: Error | null, stdout: string) => {
-        resolve(error ? '' : stdout.trim());
+        if (error) return resolve('');
+        if (isWindows) {
+          // wmic returns header + path; extract path from second line
+          const lines = stdout.trim().split(/\r?\n/).filter((l: string) => l.trim());
+          resolve(lines.length > 1 ? require('path').dirname(lines[1].trim()) : '');
+        } else {
+          resolve(stdout.trim());
+        }
       });
     } catch {
       resolve('');
@@ -282,13 +333,26 @@ export function detectAIProcesses(): AIProcess[] {
   const processes = detectAIProcessesFast();
 
   // Synchronously enrich with cwd/squad (backwards compatible behavior)
+  const isWindows = process.platform === 'win32';
   for (const proc of processes) {
     try {
-      const lsofOutput = execSync(`lsof -p ${proc.pid} 2>/dev/null | grep cwd | awk '{print $NF}'`, {
-        encoding: 'utf-8',
-        timeout: 3000,
-      }).trim();
-      proc.cwd = lsofOutput || '';
+      let cwd = '';
+      if (isWindows) {
+        const out = execSync(`wmic process where "processid=${proc.pid}" get executablepath 2>NUL`, {
+          encoding: 'utf-8',
+          timeout: 3000,
+        }).trim();
+        const lines = out.split(/\r?\n/).filter(l => l.trim());
+        if (lines.length > 1) {
+          cwd = require('path').dirname(lines[1].trim());
+        }
+      } else {
+        cwd = execSync(`lsof -p ${proc.pid} 2>/dev/null | grep cwd | awk '{print $NF}'`, {
+          encoding: 'utf-8',
+          timeout: 3000,
+        }).trim();
+      }
+      proc.cwd = cwd;
       proc.squad = detectSquad(proc.cwd);
     } catch {
       // Keep empty cwd and null squad

@@ -52,6 +52,7 @@ describe('memory utilities', () => {
       const result = findMemoryDir();
       expect(result).toBeNull();
 
+      process.chdir(originalCwd);
       rmSync(emptyDir, { recursive: true, force: true });
     });
 
@@ -252,6 +253,7 @@ Revenue metrics displayed`);
         updateMemorySync('squad', 'agent', 'state', 'content');
       }).toThrow('No .agents/memory directory found');
 
+      process.chdir(originalCwd);
       rmSync(emptyDir, { recursive: true, force: true });
     });
   });
@@ -288,6 +290,7 @@ Revenue metrics displayed`);
         appendToMemorySync('squad', 'agent', 'state', 'content');
       }).toThrow('No .agents/memory directory found');
 
+      process.chdir(originalCwd);
       rmSync(emptyDir, { recursive: true, force: true });
     });
   });

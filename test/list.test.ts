@@ -58,6 +58,7 @@ describe('list command dependencies', () => {
       const result = findSquadsDir();
       expect(result).toBeNull();
 
+      process.chdir(originalCwd);
       rmSync(emptyDir, { recursive: true, force: true });
     });
   });

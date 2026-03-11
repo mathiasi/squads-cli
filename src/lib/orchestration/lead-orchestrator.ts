@@ -118,22 +118,30 @@ export function buildWorkerCommand(config: {
   executionId: string;
   prompt: string;
   mcpConfigPath: string;
-  sessionName: string;
 }): string {
   const eventsDir = join(config.projectRoot, '.agents', 'events');
+  const pendingDir = join(eventsDir, 'pending');
+  const eventFile = join(pendingDir, `${config.executionId}-${config.agent}.json`);
+
+  if (process.platform === 'win32') {
+    const escapedPrompt = config.prompt.replace(/"/g, '\\"');
+    return [
+      `cd /d "${config.projectRoot}"`,
+      `claude --print --permission-mode acceptEdits --mcp-config "${config.mcpConfigPath}" -- "${escapedPrompt}"`,
+    ].join(' && ');
+  }
+
   const escapedPrompt = config.prompt.replace(/'/g, "'\\''");
 
   // Worker command that:
   // 1. Runs claude with acceptEdits (pre-configured permissions)
   // 2. Captures exit code
   // 3. Signals completion via event file
-  // 4. Kills tmux session
   return `
 cd '${config.projectRoot}' && \\
 claude --print --permission-mode acceptEdits --mcp-config '${config.mcpConfigPath}' -- '${escapedPrompt}'; \\
 EXIT_CODE=$?; \\
-echo '{"type":"'$([ $EXIT_CODE -eq 0 ] && echo completed || echo failed)'","squad":"${config.squad}","agent":"${config.agent}","executionId":"${config.executionId}","timestamp":"'$(date -u +%Y-%m-%dT%H:%M:%SZ)'","exitCode":'$EXIT_CODE'}' > '${eventsDir}/pending/${config.executionId}-${config.agent}.json'; \\
-tmux kill-session -t ${config.sessionName} 2>/dev/null
+echo '{"type":"'$([ $EXIT_CODE -eq 0 ] && echo completed || echo failed)'","squad":"${config.squad}","agent":"${config.agent}","executionId":"${config.executionId}","timestamp":"'$(date -u +%Y-%m-%dT%H:%M:%SZ)'","exitCode":'$EXIT_CODE'}' > '${eventFile}'
 `.trim().replace(/\n/g, ' ');
 }
 

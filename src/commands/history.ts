@@ -8,6 +8,7 @@
 
 import { existsSync, readFileSync } from 'fs';
 import { join } from 'path';
+import { homedir } from 'os';
 import {
   colors,
   bold,
@@ -115,7 +116,7 @@ function fetchFromLocal(days: number, squad?: string): Execution[] {
   // Try multiple possible locations
   const historyPaths = [
     join(process.cwd(), '.agents/sessions/history.jsonl'),
-    join(process.env.HOME || '', 'agents-squads/hq/.agents/sessions/history.jsonl'),
+    join(homedir(), 'agents-squads', 'hq', '.agents', 'sessions', 'history.jsonl'),
   ];
 
   let historyPath: string | undefined;

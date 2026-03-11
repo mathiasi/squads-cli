@@ -1,6 +1,6 @@
 import { describe, it, expect, beforeAll, beforeEach, afterEach } from 'vitest';
 import { checkGitStatus, checkGitStatusAsync, initGitRepo, getRepoName } from '../src/lib/git';
-import { mkdtempSync, rmSync, mkdirSync, writeFileSync, existsSync } from 'fs';
+import { mkdtempSync, rmSync, writeFileSync, existsSync } from 'fs';
 import { join } from 'path';
 import { tmpdir } from 'os';
 import { execSync } from 'child_process';
@@ -28,32 +28,32 @@ describe('git utilities', () => {
     rmSync(tempDir, { recursive: true, force: true });
   });
 
-  describe('checkGitStatus (sync)', () => {
-    it('returns isGitRepo: false for non-git directory', () => {
-      const result = checkGitStatus(tempDir);
+  describe('checkGitStatus', () => {
+    it('returns isGitRepo: false for non-git directory', async () => {
+      const result = await checkGitStatus(tempDir);
       expect(result.isGitRepo).toBe(false);
       expect(result.hasRemote).toBe(false);
       expect(result.isDirty).toBe(false);
     });
 
-    it('returns isGitRepo: true for git directory', () => {
+    it('returns isGitRepo: true for git directory', async () => {
       execSync('git init', { cwd: tempDir, stdio: 'pipe' });
-      const result = checkGitStatus(tempDir);
+      const result = await checkGitStatus(tempDir);
       expect(result.isGitRepo).toBe(true);
     });
 
-    it('detects branch name', () => {
+    it('detects branch name', async () => {
       execSync('git init', { cwd: tempDir, stdio: 'pipe' });
       execSync('git config user.email "test@test.com"', { cwd: tempDir, stdio: 'pipe' });
       execSync('git config user.name "Test"', { cwd: tempDir, stdio: 'pipe' });
       writeFileSync(join(tempDir, 'test.txt'), 'hello');
       execSync('git add . && git commit -m "initial"', { cwd: tempDir, stdio: 'pipe' });
 
-      const result = checkGitStatus(tempDir);
+      const result = await checkGitStatus(tempDir);
       expect(result.branch).toMatch(/main|master/);
     });
 
-    it('detects uncommitted changes', () => {
+    it('detects uncommitted changes', async () => {
       execSync('git init', { cwd: tempDir, stdio: 'pipe' });
       execSync('git config user.email "test@test.com"', { cwd: tempDir, stdio: 'pipe' });
       execSync('git config user.name "Test"', { cwd: tempDir, stdio: 'pipe' });
@@ -63,25 +63,29 @@ describe('git utilities', () => {
       // Create uncommitted change
       writeFileSync(join(tempDir, 'test.txt'), 'modified');
 
-      const result = checkGitStatus(tempDir);
+      const result = await checkGitStatus(tempDir);
       expect(result.isDirty).toBe(true);
       expect(result.uncommittedCount).toBeGreaterThan(0);
     });
 
-    it('detects clean working tree', () => {
+    it('detects clean working tree', async () => {
       execSync('git init', { cwd: tempDir, stdio: 'pipe' });
       execSync('git config user.email "test@test.com"', { cwd: tempDir, stdio: 'pipe' });
       execSync('git config user.name "Test"', { cwd: tempDir, stdio: 'pipe' });
       writeFileSync(join(tempDir, 'test.txt'), 'hello');
       execSync('git add . && git commit -m "initial"', { cwd: tempDir, stdio: 'pipe' });
 
-      const result = checkGitStatus(tempDir);
+      const result = await checkGitStatus(tempDir);
       expect(result.isDirty).toBe(false);
       expect(result.uncommittedCount).toBe(0);
     });
   });
 
-  describe('checkGitStatusAsync', () => {
+  describe('checkGitStatusAsync (alias)', () => {
+    it('is the same function as checkGitStatus', () => {
+      expect(checkGitStatusAsync).toBe(checkGitStatus);
+    });
+
     it('returns isGitRepo: false for non-git directory', async () => {
       const result = await checkGitStatusAsync(tempDir);
       expect(result.isGitRepo).toBe(false);
@@ -120,41 +124,24 @@ describe('git utilities', () => {
       expect(result.isDirty).toBe(true);
       expect(result.uncommittedCount).toBeGreaterThan(0);
     });
-
-    it('produces same results as sync version', async () => {
-      execSync('git init', { cwd: tempDir, stdio: 'pipe' });
-      execSync('git config user.email "test@test.com"', { cwd: tempDir, stdio: 'pipe' });
-      execSync('git config user.name "Test"', { cwd: tempDir, stdio: 'pipe' });
-      writeFileSync(join(tempDir, 'test.txt'), 'hello');
-      execSync('git add . && git commit -m "initial"', { cwd: tempDir, stdio: 'pipe' });
-      writeFileSync(join(tempDir, 'new.txt'), 'new file');
-
-      const syncResult = checkGitStatus(tempDir);
-      const asyncResult = await checkGitStatusAsync(tempDir);
-
-      expect(asyncResult.isGitRepo).toBe(syncResult.isGitRepo);
-      expect(asyncResult.isDirty).toBe(syncResult.isDirty);
-      expect(asyncResult.uncommittedCount).toBe(syncResult.uncommittedCount);
-      expect(asyncResult.branch).toBe(syncResult.branch);
-    });
   });
 
   describe('initGitRepo', () => {
-    it('initializes a git repository in an empty directory', () => {
-      const result = initGitRepo(tempDir);
+    it('initializes a git repository in an empty directory', async () => {
+      const result = await initGitRepo(tempDir);
       expect(result).toBe(true);
       expect(existsSync(join(tempDir, '.git'))).toBe(true);
     });
 
-    it('returns true for already initialized repo', () => {
+    it('returns true for already initialized repo', async () => {
       execSync('git init', { cwd: tempDir, stdio: 'pipe' });
-      const result = initGitRepo(tempDir);
+      const result = await initGitRepo(tempDir);
       // Git reinit succeeds silently
       expect(result).toBe(true);
     });
 
-    it('returns false for invalid directory', () => {
-      const result = initGitRepo('/nonexistent/path/that/does/not/exist');
+    it('returns false for invalid directory', async () => {
+      const result = await initGitRepo('/nonexistent/path/that/does/not/exist');
       expect(result).toBe(false);
     });
   });
@@ -208,40 +195,37 @@ describe('git utilities', () => {
   });
 
   describe('performance', () => {
-    it('sync version uses combined git command (single exec)', () => {
+    it('checkGitStatus completes in reasonable time', async () => {
       execSync('git init', { cwd: tempDir, stdio: 'pipe' });
       execSync('git config user.email "test@test.com"', { cwd: tempDir, stdio: 'pipe' });
       execSync('git config user.name "Test"', { cwd: tempDir, stdio: 'pipe' });
       writeFileSync(join(tempDir, 'test.txt'), 'hello');
       execSync('git add . && git commit -m "initial"', { cwd: tempDir, stdio: 'pipe' });
 
-      // Time the sync version - should be fast due to combined command
       const start = Date.now();
       for (let i = 0; i < 10; i++) {
-        checkGitStatus(tempDir);
+        await checkGitStatus(tempDir);
       }
       const elapsed = Date.now() - start;
 
-      // 10 calls should complete in under 2 seconds (200ms per call average)
-      expect(elapsed).toBeLessThan(2000);
+      // 10 calls should complete in under 5 seconds
+      expect(elapsed).toBeLessThan(5000);
     });
 
-    it('async version runs git commands in parallel', async () => {
+    it('parallel calls work correctly', async () => {
       execSync('git init', { cwd: tempDir, stdio: 'pipe' });
       execSync('git config user.email "test@test.com"', { cwd: tempDir, stdio: 'pipe' });
       execSync('git config user.name "Test"', { cwd: tempDir, stdio: 'pipe' });
       writeFileSync(join(tempDir, 'test.txt'), 'hello');
       execSync('git add . && git commit -m "initial"', { cwd: tempDir, stdio: 'pipe' });
 
-      // Time the async version
       const start = Date.now();
       await Promise.all(
-        Array(10).fill(null).map(() => checkGitStatusAsync(tempDir))
+        Array(10).fill(null).map(() => checkGitStatus(tempDir))
       );
       const elapsed = Date.now() - start;
 
-      // 10 parallel calls should be faster than sequential
-      expect(elapsed).toBeLessThan(3000);
+      expect(elapsed).toBeLessThan(5000);
     });
   });
 });

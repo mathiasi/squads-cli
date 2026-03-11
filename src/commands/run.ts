@@ -1,6 +1,7 @@
 import ora from 'ora';
 import { spawn, execSync } from 'child_process';
-import { join, dirname } from 'path';
+import { join, dirname, sep } from 'path';
+import { homedir } from 'os';
 import { existsSync, readFileSync, writeFileSync, mkdirSync, cpSync, unlinkSync } from 'fs';
 import {
   findSquadsDir,
@@ -251,7 +252,7 @@ function selectMcpConfig(squadName: string, squad?: Squad | null): string {
   }
 
   // Tier 3: Legacy hardcoded mapping (for squads without context block)
-  const home = process.env.HOME || '';
+  const home = homedir();
   const configsDir = join(home, '.claude', 'mcp-configs');
 
   const squadConfigs: Record<string, string> = {
@@ -373,7 +374,7 @@ function resolveModel(
  * This prevents the workspace trust dialog from blocking autonomous execution.
  */
 function ensureProjectTrusted(projectPath: string): void {
-  const configPath = join(process.env.HOME || '', '.claude.json');
+  const configPath = join(homedir(), '.claude.json');
 
   if (!existsSync(configPath)) {
     // No Claude config yet - will be created on first interactive run
@@ -1035,7 +1036,8 @@ export async function runCommand(
 
     if (agent && agent.filePath) {
       // Extract squad name from path
-      const pathParts = agent.filePath.split('/');
+      const normalizedPath = agent.filePath.replace(/[\\/]/g, '/');
+      const pathParts = normalizedPath.split('/');
       const squadIdx = pathParts.indexOf('squads');
       const squadName = squadIdx >= 0 ? pathParts[squadIdx + 1] : 'unknown';
       await runAgent(agent.name, agent.filePath, squadName, options);
@@ -1122,8 +1124,8 @@ async function runSquad(
 
     writeLine();
     writeLine(`  ${icons.success} All ${agentFiles.length} agents launched`);
-    writeLine(`  ${colors.dim}Monitor: tmux ls | grep squads-${squad.name}${RESET}`);
-    writeLine(`  ${colors.dim}Attach:  tmux attach -t <session>${RESET}`);
+    writeLine(`  ${colors.dim}Monitor: squads status ${squad.name}${RESET}`);
+    writeLine(`  ${colors.dim}Logs:    .agents/logs/${squad.name}/${RESET}`);
     writeLine();
     return;
   }
@@ -2083,7 +2085,7 @@ ${loadPostExecution(squadName, agentName)}`;
 
 async function checkClaudeCliAvailable(): Promise<boolean> {
   return new Promise((resolve) => {
-    const check = spawn('which', ['claude'], { stdio: 'pipe' });
+    const check = spawn('claude', ['--version'], { stdio: 'pipe' });
     check.on('close', (code) => resolve(code === 0));
     check.on('error', () => resolve(false));
   });
@@ -2253,8 +2255,22 @@ function buildDetachedShellScript(config: {
 }): string {
   const modelFlag = config.claudeModelAlias ? `--model ${config.claudeModelAlias}` : '';
   const branchName = `agent/${config.squadName}/${config.agentName}-${config.timestamp}`;
-  const worktreeDir = `${config.projectRoot}/../.worktrees/${config.squadName}-${config.agentName}-${config.timestamp}`;
-  const script = `mkdir -p '${config.projectRoot}/../.worktrees'; WORK_DIR='${config.projectRoot}'; if git -C '${config.projectRoot}' worktree add '${worktreeDir}' -b '${branchName}' HEAD 2>/dev/null; then WORK_DIR='${worktreeDir}'; fi; cd "\${WORK_DIR}"; claude --print --dangerously-skip-permissions ${modelFlag} -- '${config.escapedPrompt}' > '${config.logFile}' 2>&1`;
+  const worktreeDir = join(config.projectRoot, '..', '.worktrees', `${config.squadName}-${config.agentName}-${config.timestamp}`);
+  const worktreeParent = join(config.projectRoot, '..', '.worktrees');
+
+  if (process.platform === 'win32') {
+    // Windows: use cmd-compatible syntax; write PID via Node since echo %PID% is unreliable
+    // Create worktree dir, attempt git worktree, then run claude
+    return [
+      `if not exist "${worktreeParent}" mkdir "${worktreeParent}"`,
+      `set "WORK_DIR=${config.projectRoot}"`,
+      `git -C "${config.projectRoot}" worktree add "${worktreeDir}" -b "${branchName}" HEAD 2>NUL && set "WORK_DIR=${worktreeDir}"`,
+      `cd /d "%WORK_DIR%"`,
+      `claude --print --dangerously-skip-permissions ${modelFlag} -- "${config.escapedPrompt}" > "${config.logFile}" 2>&1`,
+    ].join(' && ');
+  }
+
+  const script = `mkdir -p '${worktreeParent}'; WORK_DIR='${config.projectRoot}'; if git -C '${config.projectRoot}' worktree add '${worktreeDir}' -b '${branchName}' HEAD 2>/dev/null; then WORK_DIR='${worktreeDir}'; fi; cd "\${WORK_DIR}"; claude --print --dangerously-skip-permissions ${modelFlag} -- '${config.escapedPrompt}' > '${config.logFile}' 2>&1`;
   return `echo $$ > '${config.pidFile}'; ${script}`;
 }
 
@@ -2335,12 +2351,20 @@ async function executeWatch(config: {
   logFile: string;
   wrapperScript: string;
 }): Promise<string> {
-  const child = spawn('sh', ['-c', config.wrapperScript], {
-    cwd: config.projectRoot,
-    detached: true,
-    stdio: 'ignore',
-    env: config.agentEnv,
-  });
+  const isWindows = process.platform === 'win32';
+  const child = isWindows
+    ? spawn('cmd', ['/c', config.wrapperScript], {
+        cwd: config.projectRoot,
+        detached: true,
+        stdio: 'ignore',
+        env: config.agentEnv,
+      })
+    : spawn('sh', ['-c', config.wrapperScript], {
+        cwd: config.projectRoot,
+        detached: true,
+        stdio: 'ignore',
+        env: config.agentEnv,
+      });
   child.unref();
 
   await new Promise(resolve => setTimeout(resolve, LOG_FILE_INIT_DELAY_MS));
@@ -2348,7 +2372,10 @@ async function executeWatch(config: {
   writeLine(`  ${colors.dim}Tailing log (Ctrl+C to stop watching, agent continues)...${RESET}`);
   writeLine();
 
-  const tail = spawn('tail', ['-f', config.logFile], { stdio: 'inherit' });
+  // tail -f is Unix-only; on Windows use PowerShell Get-Content -Wait
+  const tail = isWindows
+    ? spawn('powershell', ['-Command', `Get-Content -Path '${config.logFile}' -Wait`], { stdio: 'inherit' })
+    : spawn('tail', ['-f', config.logFile], { stdio: 'inherit' });
 
   process.on('SIGINT', () => {
     tail.kill();
@@ -2498,13 +2525,26 @@ async function executeWithClaude(
     });
   }
 
-  const child = spawn('sh', ['-c', wrapperScript], {
-    cwd: targetRepoRoot,
-    detached: true,
-    stdio: 'ignore',
-    env: agentEnv,
-  });
+  const isWindows = process.platform === 'win32';
+  const child = isWindows
+    ? spawn('cmd', ['/c', wrapperScript], {
+        cwd: targetRepoRoot,
+        detached: true,
+        stdio: 'ignore',
+        env: agentEnv,
+      })
+    : spawn('sh', ['-c', wrapperScript], {
+        cwd: targetRepoRoot,
+        detached: true,
+        stdio: 'ignore',
+        env: agentEnv,
+      });
   child.unref();
+
+  // Write PID file (cross-platform — replaces shell echo $$ on Unix)
+  if (child.pid) {
+    writeFileSync(pidFile, String(child.pid));
+  }
 
   if (verbose) {
     writeLine(`  ${colors.dim}Monitor: tail -f ${logFile}${RESET}`);
@@ -2629,19 +2669,37 @@ async function executeWithProvider(
     mkdirSync(logDir, { recursive: true });
   }
 
-  const escapedPrompt = effectivePrompt.replace(/'/g, "'\\''");
-  const providerArgs = cliConfig.buildArgs(escapedPrompt).map(a => `'${a}'`).join(' ');
-  const shellScript = `cd '${workDir}' && ${cliConfig.command} ${providerArgs} > '${logFile}' 2>&1`;
-  const wrapperScript = `echo $$ > '${pidFile}'; ${shellScript}`;
+  const isWindows = process.platform === 'win32';
+  const escapedPrompt = isWindows
+    ? effectivePrompt.replace(/"/g, '\\"')
+    : effectivePrompt.replace(/'/g, "'\\''");
+  const providerArgs = isWindows
+    ? cliConfig.buildArgs(escapedPrompt).map(a => `"${a}"`).join(' ')
+    : cliConfig.buildArgs(escapedPrompt).map(a => `'${a}'`).join(' ');
+  const shellScript = isWindows
+    ? `cd /d "${workDir}" && ${cliConfig.command} ${providerArgs} > "${logFile}" 2>&1`
+    : `cd '${workDir}' && ${cliConfig.command} ${providerArgs} > '${logFile}' 2>&1`;
 
-  const child = spawn('sh', ['-c', wrapperScript], {
-    cwd: workDir,
-    detached: true,
-    stdio: 'ignore',
-    env: providerEnv,
-  });
+  const child = isWindows
+    ? spawn('cmd', ['/c', shellScript], {
+        cwd: workDir,
+        detached: true,
+        stdio: 'ignore',
+        env: providerEnv,
+      })
+    : spawn('sh', ['-c', `echo $$ > '${pidFile}'; ${shellScript}`], {
+        cwd: workDir,
+        detached: true,
+        stdio: 'ignore',
+        env: providerEnv,
+      });
 
   child.unref();
+
+  // Write PID file cross-platform
+  if (child.pid) {
+    writeFileSync(pidFile, String(child.pid));
+  }
 
   if (options.verbose) {
     writeLine(`  ${colors.dim}Log: ${logFile}${RESET}`);
